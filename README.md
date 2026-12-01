@@ -55,7 +55,7 @@ conn =
   [stream results](documentation/how-to/stream-results.md), and
   [run and recover migrations](documentation/how-to/migrate-schema.md),
   [load data](documentation/how-to/load-data.md), and
-  [search text and vectors](documentation/how-to/search.md).
+  [search text and vectors](documentation/how-to/search-text-and-vectors.md).
 - **Reference** is the [generated API reference](https://hexdocs.pm/arcadic/api-reference.html).
 
 See [Compatibility](documentation/topics/client/compatibility.md) for Elixir,

@@ -37,6 +37,6 @@ feature-specific requirements.
 | HTTP typed parameter wrappers | 26.5.1 and later | 26.5.1 | The server decodes the wrappers emitted by `Arcadic.Param`. |
 | HTTP time-series API | 26.7.2 and later | 26.7.2 | Older servers return HTTP 404 for these routes. See [Time-series semantics](../server/time-series.md). |
 | Bolt over TLS | 26.7.2 and later | 26.7.2 | Includes the server fix for a stalled handshake blocking the Bolt listener. [ArcadeDB issue 5106](https://github.com/ArcadeData/arcadedb/issues/5106) |
-| Sparse vector index backfill | 26.10 and later | 26.10 | Older versions index new rows only. See [Search text and vectors](../../how-to/search.md). |
+| Sparse vector index backfill | 26.10 and later | 26.10 | Older versions index new rows only. See [Search text and vectors](../../how-to/search-text-and-vectors.md). |
 | Reject unknown time-series fields and tag keys | 26.10 and later | 26.10 | Earlier servers accept unknown fields as zero-filled rows or ignore an unknown tag key. |
 | Local backup restore URL restriction | 26.10 and later | 26.10 | The server requires `arcadedb.server.restoreImportAllowLocalUrls=true` to allow a `file://` restore URL. See [Back up and restore a database](../../how-to/backup-restore.md). |

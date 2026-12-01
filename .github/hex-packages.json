@@ -14,7 +14,7 @@
       "documentation/how-to/load-data.md",
       "documentation/how-to/migrate-schema.md",
       "documentation/how-to/run-statements.md",
-      "documentation/how-to/search.md",
+      "documentation/how-to/search-text-and-vectors.md",
       "documentation/how-to/stream-results.md",
       "documentation/how-to/upgrade-bolt.md",
       "documentation/how-to/verify-release.md",
