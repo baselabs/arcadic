@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 # ArcadeDB benchmark scaffold — run with:
 #
 #   ARCADIC_BENCH_URL=http://127.0.0.1:2480 ARCADIC_BENCH_PASSWORD=... mix run bench/run.exs

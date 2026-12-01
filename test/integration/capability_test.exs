@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Integration.CapabilityTest do
   @moduledoc """
   Release capability contract: one live smoke over the public HTTP surface, proving a

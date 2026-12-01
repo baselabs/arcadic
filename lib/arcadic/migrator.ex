@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Migrator do
   @moduledoc """
   Runs `Arcadic.Migration`s in order and tracks applied versions in the

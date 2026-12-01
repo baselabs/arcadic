@@ -9,7 +9,7 @@ SPDX-License-Identifier: MIT
 [![CI](https://github.com/baselabs/arcadic/actions/workflows/ci.yml/badge.svg)](https://github.com/baselabs/arcadic/actions/workflows/ci.yml)
 [![Hex version](https://img.shields.io/hexpm/v/arcadic.svg)](https://hex.pm/packages/arcadic)
 [![HexDocs](https://img.shields.io/badge/docs-HexDocs-blue)](https://hexdocs.pm/arcadic)
-[![REUSE metadata: partial](https://img.shields.io/badge/REUSE-partial-gray)](CONTRIBUTING.md#license)
+[![REUSE status](https://api.reuse.software/badge/github.com/baselabs/arcadic)](https://api.reuse.software/info/github.com/baselabs/arcadic)
 [![MIT license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 Arcadic is an Elixir client for [ArcadeDB](https://arcadedb.com). Use it to

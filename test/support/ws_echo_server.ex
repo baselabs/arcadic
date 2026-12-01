@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule WsEchoServer do
   @moduledoc """
   A test-only, real listening WebSocket server for driving `Arcadic.Changes`

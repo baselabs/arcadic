@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 # Used by `mix format`.
 # The vendored protobuf module under lib/arcadic/transport/grpc/proto/ is generated
 # code — excluded so `mix format --check-formatted` never demands a reformat of

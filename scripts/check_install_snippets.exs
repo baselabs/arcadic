@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 # Checks consumer install tuples against the release advertised by mix.exs's version.
 # Run with Elixir 1.18+ and network access; no fetched dependencies are needed.
 # Only a Hex 404 selects the unpublished release's current mix.exs requirements.

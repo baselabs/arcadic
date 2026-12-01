@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Error do
   @moduledoc """
   A server-returned ArcadeDB error, normalized to a typed `reason`.

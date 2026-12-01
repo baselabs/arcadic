@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 # Pure scanner and notebook-rewrite checks; no service is substituted or contacted.
 ExUnit.start()
 

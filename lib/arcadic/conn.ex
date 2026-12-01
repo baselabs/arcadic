@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Conn do
   @moduledoc """
   Connection handle for ArcadeDB — pure data, no process.

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 # The gRPC transport exists only on a host whose Elixir runs the grpc dependency chain;
 # the condition is the one lib/arcadic/transport/grpc.ex compiles under.
 if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do

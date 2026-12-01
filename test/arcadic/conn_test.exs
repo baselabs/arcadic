@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.ConnTest do
   use ExUnit.Case, async: true
   doctest Arcadic.Conn

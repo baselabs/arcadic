@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Integration.ProgrammabilityTest do
   @moduledoc """
   Live S11 DDL proofs against the running `qor-arcadedb` container — the first

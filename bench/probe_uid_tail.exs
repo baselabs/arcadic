@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 # Investigation: why is indexed-`uid` point lookup slower + heavier-tailed than `@rid`?
 # Fast-loads the graph, then characterises the full latency distribution (not just p50/p99)
 # for three access patterns to separate a cache-miss tail from a structural one:

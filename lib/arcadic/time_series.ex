@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.TimeSeries do
   @moduledoc """
   Manages time-series schema and data in ArcadeDB. It writes InfluxDB

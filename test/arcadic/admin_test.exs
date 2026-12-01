@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.AdminTest do
   use ExUnit.Case, async: true
   # Arcadic.Admin is @moduledoc-false internal plumbing shared by Server/Security/Backup; these

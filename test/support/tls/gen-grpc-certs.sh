@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 # Generates throwaway TLS material for the live TLS integration suites (tags
 # :integration_grpc_tls and :integration_bolt_tls). Output: OUT dir (default
 # /tmp/arcadic-grpc-tls):

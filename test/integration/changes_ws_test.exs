@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Integration.ChangesWsTest do
   @moduledoc """
   Live write-then-observe proofs for `Arcadic.Changes` — arcadic's `/ws`

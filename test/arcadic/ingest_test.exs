@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.IngestTest do
   @moduledoc """
   Unit coverage for the Ingest facade's always-on contract: total value-free guards, option

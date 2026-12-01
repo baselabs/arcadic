@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 # Change events need the optional mint_web_socket dependency;
 # the condition is the one Arcadic.Changes checks at start.
 if Code.ensure_loaded?(Mint.WebSocket) do

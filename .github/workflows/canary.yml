@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 name: Canary (ArcadeDB latest)
 
 # Drift tripwire. CI's integration lanes run a digest-pinned ArcadeDB so a landing's verdict

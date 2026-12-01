@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.BackupTest do
   use ExUnit.Case, async: true
   alias Arcadic.{Backup, Conn}

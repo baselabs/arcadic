@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.ParamsOnlyTest do
   # Enforcement gate for AGENTS.md Critical Rule 1 (params-only) — spec §14 promises
   # verbatim: "a param value never appears in the request statement string."

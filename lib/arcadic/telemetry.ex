@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Telemetry do
   @moduledoc """
   Defines the telemetry spans and events emitted by Arcadic. The wrapper

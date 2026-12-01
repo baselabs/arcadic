@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 name: Cache warmer
 
 # The only writer of the caches CI restores. A cache saved on a `kci/<sha>` ref can be restored

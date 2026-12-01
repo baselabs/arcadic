@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Trigger do
   @moduledoc """
   ArcadeDB triggers — tenant-blind `CREATE TRIGGER` / `DROP TRIGGER` DDL, parallel to

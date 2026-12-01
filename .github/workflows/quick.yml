@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 name: Quick
 
 # Fast feedback on a work branch before it asks to land: format, compile, credo, then the tests

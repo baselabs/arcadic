@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Ingest do
   @moduledoc """
   Document bulk-insert into a target class over a transport that supports it (gRPC `BulkInsert`).

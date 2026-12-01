@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Transport.Bolt.Types do
   @moduledoc """
   Bolt values owned by arcadic. `Bytes` distinguishes binary data from UTF-8 strings.

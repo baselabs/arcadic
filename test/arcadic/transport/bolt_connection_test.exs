@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 if Code.ensure_loaded?(DBConnection) do
   defmodule Arcadic.Transport.Bolt.ConnectionTest do
     use ExUnit.Case, async: true

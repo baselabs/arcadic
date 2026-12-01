@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Integration.ErrorMappingTest do
   @moduledoc """
   LIVE drift guard for the never-created-database error mapping. The unit table

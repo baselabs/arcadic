@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Transport.HTTP do
   @moduledoc """
   Runs Arcadic operations over ArcadeDB's HTTP API using Req and Finch.

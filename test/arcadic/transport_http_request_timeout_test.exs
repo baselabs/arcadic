@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Transport.HTTPRequestTimeoutTest do
   @moduledoc """
   Proves the whole-response bound on a REAL socket: a server that trickles body

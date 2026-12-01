@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Param do
   @moduledoc """
   Constructors for ArcadeDB's typed-JSON param **value-wrappers** — an efficient way to

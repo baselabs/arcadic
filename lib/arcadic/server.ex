@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Server do
   @moduledoc """
   Server-level admin: create/drop/list databases, existence, readiness. Every

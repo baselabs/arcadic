@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.MaterializedView do
   @moduledoc """
   ArcadeDB materialized views — tenant-blind `CREATE MATERIALIZED VIEW` / `DROP MATERIALIZED VIEW`

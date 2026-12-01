@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Migration do
   @moduledoc """
   Behaviour for an ArcadeDB migration — a versioned pair of forward/backward steps.

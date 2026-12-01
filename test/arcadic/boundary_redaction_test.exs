@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.BoundaryRedactionTest do
   @moduledoc """
   The HTTP boundary's value-free contract on UNENCODABLE caller data (Rule 3): a param or

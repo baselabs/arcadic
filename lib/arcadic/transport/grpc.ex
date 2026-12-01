@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 # Compile-guarded: this transport references the generated gRPC stubs and `GRPC.Stub`,
 # which only exist when the optional :grpc + :protobuf deps are present. HTTP/Bolt-only
 # consumers (who don't add those deps) skip this module cleanly — same pattern as the

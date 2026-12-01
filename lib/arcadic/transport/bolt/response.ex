@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Transport.Bolt.Response do
   @moduledoc false
   alias Arcadic.Transport.Bolt.Types

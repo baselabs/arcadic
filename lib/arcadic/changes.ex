@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Changes.Event do
   @moduledoc """
   A single change-feed delivery from `Arcadic.Changes`.

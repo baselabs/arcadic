@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Bench.Graph do
   @moduledoc """
   Shared harness for the ArcadeDB benchmark scaffold.

@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # arcadic benchmarks (ArcadeDB-only)
 
 A scaffold for load-profiling ArcadeDB **through the arcadic driver**. Not shipped in the

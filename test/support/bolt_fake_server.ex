@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Test.BoltFakeServer do
   @moduledoc """
   Unit-only byte peer for hostile replies, truncated packets, stalls, and socket

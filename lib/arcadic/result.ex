@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Result do
   @moduledoc """
   Normalizes an ArcadeDB command/query response envelope into a list of rows.

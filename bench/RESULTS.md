@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # ArcadeDB benchmark results — 100k graph
 
 Produced by `bench/run.exs` + `bench/probe_uid_tail.exs` (see [README.md](README.md)).

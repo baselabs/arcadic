@@ -53,5 +53,5 @@ between the client and the data layer.
 
 ## License
 
-Contributions use the [MIT license](LICENSE). The documentation carries
-SPDX metadata. REUSE coverage is partial across the repository.
+Contributions use the [MIT license](LICENSE). All files covered by REUSE
+carry SPDX metadata in a header or a `.license` sidecar.

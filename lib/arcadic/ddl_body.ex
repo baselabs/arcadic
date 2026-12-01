@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.DDLBody do
   @moduledoc false
   # Reject-not-escape guard for ArcadeDB DDL body literals (DEFINE FUNCTION "body",

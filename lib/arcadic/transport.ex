@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Transport do
   @moduledoc """
   Defines the callbacks that carry Arcadic operations over a transport.

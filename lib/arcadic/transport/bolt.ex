@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 # Bolt stays optional for HTTP-only consumers.
 if Code.ensure_loaded?(DBConnection) do
   defmodule Arcadic.Transport.Bolt do

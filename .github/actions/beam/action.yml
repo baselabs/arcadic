@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 name: Exact BEAM toolchain
 description: Install and verify the exact Elixir build and full Erlang/OTP version.
 inputs:

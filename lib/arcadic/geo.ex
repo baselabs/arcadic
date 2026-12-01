@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Geo do
   @moduledoc """
   ArcadeDB geospatial index DDL — tenant-blind `GEOSPATIAL` index create/drop, parallel to

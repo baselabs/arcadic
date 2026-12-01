@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Transaction do
   @moduledoc """
   Session transactions. `transaction/3` begins a session, runs the fun with a

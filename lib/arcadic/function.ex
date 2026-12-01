@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Function do
   @moduledoc """
   ArcadeDB user-defined functions — tenant-blind `DEFINE FUNCTION` / `DELETE FUNCTION` DDL,

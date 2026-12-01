@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Backup do
   @moduledoc """
   Backup and restore over ArcadeDB. `backup/2` runs `BACKUP DATABASE` on `conn.database` (optional

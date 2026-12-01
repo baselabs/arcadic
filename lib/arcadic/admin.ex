@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Admin do
   @moduledoc false
   # Shared, tenant-blind plumbing for the HTTP-only admin surface: a value-free [:arcadic, :admin]

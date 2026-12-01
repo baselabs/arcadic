@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.FullText do
   @moduledoc """
   ArcadeDB full-text search — tenant-blind `FULL_TEXT` (Lucene) index DDL and

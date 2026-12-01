@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Vector do
   @moduledoc """
   Creates dense and sparse ArcadeDB vector indexes and runs nearest-neighbor

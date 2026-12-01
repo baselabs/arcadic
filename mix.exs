@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.MixProject do
   use Mix.Project
 
@@ -76,7 +80,7 @@ defmodule Arcadic.MixProject do
     [
       maintainers: ["rjpalermo"],
       files:
-        ~w(lib .formatter.exs mix.exs README* LICENSE* CHANGELOG* usage-rules.md CONTRIBUTING.md SECURITY.md documentation),
+        ~w(lib .formatter.exs mix.exs README* LICENSE LICENSES CHANGELOG* usage-rules.md CONTRIBUTING.md SECURITY.md documentation),
       licenses: ["MIT"],
       links: %{
         "GitHub" => @source_url,

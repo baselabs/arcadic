@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Integration.TimeSeriesTest do
   use ExUnit.Case, async: false
   @moduletag :integration_ts

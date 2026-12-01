@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Transport.Bolt.PackStreamTest do
   use ExUnit.Case, async: true
   alias Arcadic.Transport.Bolt.{PackStream, Types}

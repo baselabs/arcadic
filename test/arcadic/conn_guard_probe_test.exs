@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.ConnGuardProbeTest do
   @moduledoc """
   Proves the Rule-3 conn-guard contract library-wide: EVERY public function

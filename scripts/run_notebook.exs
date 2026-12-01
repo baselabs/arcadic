@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 # Runs one Livebook notebook top to bottom, the way Livebook evaluates it, against this
 # checkout of Arcadic:
 #

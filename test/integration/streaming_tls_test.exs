@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 # The Bolt transport exists only where DBConnection is present;
 # the condition is the one lib/arcadic/transport/bolt.ex compiles under.
 if Code.ensure_loaded?(DBConnection) do

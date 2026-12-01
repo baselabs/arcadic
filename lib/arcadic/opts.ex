@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Opts do
   @moduledoc false
   # Shared, value-free option-key guard for every opts-taking public function

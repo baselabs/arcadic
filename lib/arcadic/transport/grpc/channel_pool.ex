@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 # Compile-guarded (same as the transport it serves): only defined when the optional :grpc + :protobuf
 # deps are present. A consumer without gRPC never adds it to their tree.
 if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do

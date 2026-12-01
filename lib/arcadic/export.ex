@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Export do
   @moduledoc """
   Server-side database export over ArcadeDB's `EXPORT DATABASE file://<name>` command (symmetric to

@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.Security do
   @moduledoc """
   Server security & auth admin: session login/logout, active sessions, and user/group/API-token

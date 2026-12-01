@@ -1,3 +1,7 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
 defmodule Arcadic.MigratorTest do
   @moduledoc """
   Unit proofs for the migrator's crash-recovery marker contract: a migration attempt is
