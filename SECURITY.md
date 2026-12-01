@@ -9,11 +9,12 @@ SPDX-License-Identifier: MIT
 Use this policy to contact maintainers privately about a suspected
 vulnerability in Arcadic.
 
-Request a private reporting channel from the maintainer listed on
-[Hex](https://hex.pm/packages/arcadic). If you need to use a
-[GitHub issue](https://github.com/baselabs/arcadic/issues/new) for initial
-contact, ask for private contact details and keep the issue free of
-technical details.
+## Report a vulnerability
+
+Submit a [private GitHub vulnerability report](https://github.com/baselabs/arcadic/security/advisories/new).
+If GitHub reporting is unavailable, email the maintainer listed on
+[Hex](https://hex.pm/packages/arcadic). Avoid posting suspected
+vulnerabilities in public issues.
 
 In the private report, include the Arcadic version, transport, ArcadeDB
 version, affected operation, and the observed impact. Use synthetic data
