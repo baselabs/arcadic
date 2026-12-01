@@ -1,7 +1,7 @@
 defmodule Arcadic.Vector do
   @moduledoc """
-  ArcadeDB dense vector search — tenant-blind index DDL and nearest-neighbour /
-  hybrid-fusion query builders over ArcadeDB's `LSM_VECTOR` surface.
+  Creates dense and sparse ArcadeDB vector indexes and runs nearest-neighbor
+  searches. Combine dense, sparse, and full-text results with `fuse/3`.
 
   Nearest-neighbour searches bind query vectors and options as SQL parameters.
   Index references are built from validated identifiers. Index metadata and fusion
@@ -99,11 +99,10 @@ defmodule Arcadic.Vector do
   `dimensions` (pos_integer, optional) and `modifier` (`:none` default | `:idf`). Both are
   omitted from the DDL when not given (server defaults apply).
 
-  **Coverage caveat (ArcadeDB semantic):** a sparse index does NOT index rows that existed
-  BEFORE it was created — only rows inserted or updated afterwards are searchable (the DDL's
-  reported index count is misleading, and `REBUILD INDEX` throws on a sparse index). Create the
-  index before loading, or re-touch pre-existing rows. When the DDL reports pre-existing rows,
-  a value-free `[:arcadic, :vector, :sparse_index_preexisting]` telemetry event is emitted.
+  Check [Compatibility](compatibility.html) for the backfill floor. On a server
+  without backfill, create the index before loading data or update existing
+  rows to index them. When the DDL reports pre-existing rows, Arcadic emits
+  `[:arcadic, :vector, :sparse_index_preexisting]`.
   """
   @spec create_sparse_index(Conn.t(), String.t(), String.t(), String.t(), keyword()) ::
           :ok | {:error, atom() | Exception.t()}

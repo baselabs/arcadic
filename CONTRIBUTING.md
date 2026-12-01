@@ -1,51 +1,57 @@
+<!--
+SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
 # Contributing to Arcadic
 
-Thank you for your interest in contributing to Arcadic!
+This guide is for contributors changing the client, documentation, or test
+suite. Standard checks run on GitHub-hosted runners against the toolchains
+in `.tool-versions`.
 
-## Prerequisites
+## Submit a change
 
-- **Elixir** 1.16+ and **Erlang/OTP** 26+
-- **ArcadeDB** (for integration tests) — e.g. `docker run -p 2480:2480 \
-  -e JAVA_OPTS="-Darcadedb.server.rootPassword=playwithdata" arcadedata/arcadedb:26.11.1`
-  (the version CI pins)
+1. Create a topic branch from `main`.
+2. Use `mix format` conventions and document public modules and functions
+   with `@moduledoc` and `@doc`. Update [CHANGELOG.md](CHANGELOG.md) for
+   changes to behavior, dependencies, or published contracts.
+3. Push the branch and check the completed quick run. It checks formatting,
+   compilation with warnings as errors, and strict Credo, then runs covering
+   tests against live HTTP, Bolt, and gRPC endpoints.
+4. Open a pull request against `main`. A maintainer qualifies the exact
+   commit on `kci/<full-sha>`. The `qualified` job must pass before `main`
+   advances.
 
-## Getting Started
+## Build and test
 
-```bash
-git clone https://github.com/baselabs/arcadic.git
-cd arcadic
-mix deps.get
-mix test
-```
+`mix quality` checks formatting, compiles with warnings as errors, runs
+strict Credo and unit tests, and runs Dialyzer. The qualification workflow
+also checks dependencies, builds the ExDoc pages, and tests optional
+dependency configurations. The TLS and shutdown tests run during
+qualification.
 
-## Development Workflow
+The integration workflow starts a disposable ArcadeDB server at the pin
+listed in [Compatibility](documentation/topics/client/compatibility.md).
+Its test modules describe their variables and setup. The Bolt tests use
+`ARCADIC_BOLT_*` and the transaction streaming cases use
+`ARCADIC_TEST_BOLT_*`. The Bolt and gRPC suites share the certificate setup
+documented in those tests.
 
-1. Create a feature branch from `main`.
-2. Make your changes with clear, descriptive commit messages.
-3. Ensure all checks pass before opening a PR:
+Every packaged Livebook runs top to bottom against the checkout and a live
+server during qualification. Keep the setup instructions and `Mix.install/2`
+cell in each notebook. The runner entry point is
+`elixir scripts/run_notebook.exs documentation/tutorials/<name>.livemd`.
 
-```bash
-mix compile --warnings-as-errors  # Zero warnings
-mix quality                       # format --check-formatted + credo --strict + dialyzer
-mix test                          # Run tests (add ARCADIC_TEST_URL for the integration suite)
-```
-
-   A notebook you change or add runs against your checkout and a live server with
-   `elixir scripts/run_notebook.exs notebooks/<name>.livemd` (set `ARCADIC_HTTP_URL` and
-   `ARCADIC_PASSWORD`, plus `ARCADIC_BOLT_HOST`/`ARCADIC_BOLT_PORT` for Bolt). CI runs every
-   notebook the package ships the same way.
-
-4. Update `CHANGELOG.md` under `[Unreleased]`.
-5. Open a Pull Request against `main`. A maintainer lands it: CI qualifies the commit on a
-   `kci/` branch, and `main` moves only when its `qualified` check passes.
-
-## Code Style
-
-- Use `mix format` — `.formatter.exs` holds the config.
-- Add `@moduledoc` and `@doc` to public modules and functions.
-- Read `AGENTS.md` before changing transport, error, or parameterization code —
-  its Critical Rules are binding.
+The benchmark code, setup, and results are in
+[bench/](https://github.com/baselabs/arcadic/tree/main/bench).
+The transport builds on [ArcadeDB](https://arcadedb.com), [Req](https://hex.pm/packages/req),
+[Finch](https://hex.pm/packages/finch), and [DBConnection](https://hex.pm/packages/db_connection).
+[Arcadex](https://hex.pm/packages/arcadex) provides prior art for the HTTP
+request and response shapes. The Ecto and Ash projects inspire the split
+between the client and the data layer.
 
 ## License
 
-By contributing, you agree that your contributions will be licensed under the MIT License.
+Contributions use the [MIT license](LICENSE). The documentation carries
+SPDX metadata. REUSE coverage is partial across the repository.

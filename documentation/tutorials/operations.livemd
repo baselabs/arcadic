@@ -1,14 +1,18 @@
 # Operations with Arcadic
 
+<!--
+SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
+Use this tutorial to operate an ArcadeDB database from Elixir. Run
+migrations, import and back up data, attach telemetry, and subscribe to
+changes. Then create a function, a trigger, and a spatial index.
+
 ## Setup
 
-This notebook is an **operations** tour of `Arcadic`: the parts of the surface a
-running application leans on day to day rather than in its first query — schema
-migrations, import/export, backup/restore, streaming, telemetry — followed by
-ArcadeDB's event and programmability layer: live change events, user-defined
-functions, triggers, and geospatial indexing.
-
-This notebook needs a running **ArcadeDB**. The quickest way is Docker:
+Start ArcadeDB with HTTP and local restore enabled:
 
 ```
 docker run -d --name arcadic-operations \
@@ -18,9 +22,7 @@ docker run -d --name arcadic-operations \
   arcadedata/arcadedb:26.11.1
 ```
 
-Only the HTTP port (**2480**) is needed — every operation below, including the
-change-events `/ws` feed, rides the same HTTP endpoint; none of it needs Bolt
-(see [`getting_started.livemd`](getting_started.livemd) for the Bolt transport).
+This tutorial uses HTTP and WebSocket on port **2480**.
 
 Every connection value can be overridden with an environment variable set before
 you launch Livebook (`ARCADIC_HTTP_URL`, `ARCADIC_PASSWORD`); otherwise the
@@ -100,8 +102,7 @@ end
 {applied, status}
 ```
 
-`Arcadic.Schema` reads the database's own catalog — the `Reading` type the
-migration just created shows up here too.
+`Arcadic.Schema` reads the database catalog, which now includes `Reading`.
 
 ```elixir
 Arcadic.Schema.types!(conn) |> Enum.map(& &1["name"])
@@ -110,8 +111,9 @@ Arcadic.Schema.types!(conn) |> Enum.map(& &1["name"])
 ## Import & export
 
 `Arcadic.Export.database!/3` runs ArcadeDB's `EXPORT DATABASE` server-side, and
-`Arcadic.Import.database!/3` its inverse. Both take a bare, allowlisted name —
-never a caller path — and settings via `with:`.
+`Arcadic.Import.database!/3` loads the export back into ArcadeDB. Export
+takes a bare, allowlisted name. Import takes a URL the server can read.
+Both accept settings through `:with`.
 
 > Re-running just the two seed inserts below duplicates `Metric` documents (see
 > the Setup heads-up); a top-to-bottom re-run is always clean.
@@ -128,7 +130,7 @@ Arcadic.Export.database!(conn, export_name, with: [overwrite: true])
 Import it into a second, disposable database to prove the round trip. ArcadeDB
 writes `EXPORT DATABASE` artifacts to a server-local directory (`with:
 overwrite: true` above lets this cell re-run); the path below matches the
-official `arcadedata/arcadedb` image — override it if your setup differs.
+official `arcadedata/arcadedb` image, override it if your setup differs.
 
 ```elixir
 import_dst = "arcadic_operations_import_dst"
@@ -154,8 +156,8 @@ backups = Arcadic.Backup.list!(conn)
 {backup_file, backups}
 ```
 
-`Arcadic.Backup.restore!/3` creates a **new** database from a backup file — the
-target must not already exist. ArcadeDB writes each database's backups under
+`Arcadic.Backup.restore!/3` restores a backup to a database name that is
+unused on the server. ArcadeDB writes each database's backups under
 its own subdirectory of the server's backup root (again, the official image's
 default path; override it if yours differs).
 
@@ -179,10 +181,8 @@ proof
 
 ## Streaming
 
-`Arcadic.query_stream/4` streams a large read as a lazy `Stream` over HTTP,
-paging behind the scenes so the whole result never sits in memory at once — see
-[`getting_started.livemd`](getting_started.livemd) for the full HTTP-vs-Bolt
-walkthrough (Bolt is unused here; every operation below is HTTP-only).
+`Arcadic.query_stream/4` fetches HTTP results page by page. See
+[Stream query results](../how-to/stream-results.md) for transport details.
 
 ```elixir
 Arcadic.command!(conn, "MERGE (r:Reading {sensor: $s}) SET r.value = $v", %{
@@ -206,11 +206,9 @@ Enum.to_list(stream) |> Kino.DataTable.new()
 
 ## Telemetry
 
-Every `query`/`command` emits a `:telemetry` span
-(`[:arcadic, :query | :command, :start | :stop | :exception]`) whose metadata is
-**value-free by construction** — `Arcadic.Telemetry`'s allowlist admits only
-shape (`language`, `mode`, `http_status`, `reason`, `row_count`,
-`in_transaction?`, …), never a statement, params, or a row's values.
+Attach a telemetry handler to observe writes. `Arcadic.Telemetry`
+lists the events and their metadata. Handlers receive counts and status
+information without statement text, parameters, or rows.
 
 ```elixir
 handler_id = "operations-notebook"
@@ -243,14 +241,9 @@ end
 
 ## Change events
 
-`Arcadic.Changes` is arcadic's one caller-supervised process: it holds
-ArcadeDB's `/ws` change-events socket open and pushes each change to a single
-subscriber as `{:arcadic_change, %Arcadic.Changes.Event{}}`. It is
-**best-effort at-most-once** — `/ws` has no replay, so a `:reconnected` marker
-(after a dropped socket) or an `:overflow` marker (a slow subscriber's buffer
-dropped events) both obligate the subscriber to reconcile; a terminal
-`{:arcadic_change_error, :unauthorized}` message means the handshake was
-rejected and the process has stopped.
+Start `Arcadic.Changes` to receive changes in the current process.
+Handle gaps and authorization failures according to
+[Change delivery and reconciliation](../topics/server/change-delivery.md).
 
 We start it via `Kino.start_child/1` so re-evaluating this cell cleanly stops
 the previous socket before opening a new one.
@@ -292,13 +285,13 @@ end
 
 ## Functions & triggers
 
-`Arcadic.Function.define!/4` emits `DEFINE FUNCTION` — a dotted `library.fn`
+`Arcadic.Function.define!/4` emits `DEFINE FUNCTION`, a dotted `library.fn`
 name, a single-line body (ArcadeDB's `"..."` body literal has no escape, so a
 multi-line or quote-carrying body is rejected client-side before any wire
 call), and `opts` (`:params`, `:language`). Redefining an existing function errors
 server-side, so the idempotent-safe shape is delete-then-define. Deleting a
 function twice within an existing library is idempotent, but on a fresh database
-the `ops` library doesn't exist yet, so the first delete errors — the `_ =`
+the `ops` library doesn't exist yet, so the first delete errors, the `_ =`
 below discards that, making this cell re-run-safe either way.
 
 ```elixir
@@ -314,15 +307,15 @@ _ = Arcadic.Function.delete(conn, "ops.celsius_to_fahrenheit")
   )
 ```
 
-Call it via the backtick idiom inside an ordinary query — the function name is
-interpolated (behind the per-segment allowlist), the argument rides `params`:
+Call the function in a SQL query using its backtick-quoted name.
+Bind the arguments as parameters:
 
 ```elixir
 Arcadic.query!(conn, "SELECT `ops.celsius_to_fahrenheit`(:c) AS f", %{"c" => 21.5}, language: "sql")
 ```
 
 `Arcadic.Trigger.create!/4` fires a `timing` × `event` action on a type.
-`DROP TRIGGER` takes no `IF EXISTS`, so — same idiom as the function above — we
+`DROP TRIGGER` takes no `IF EXISTS`, so, same idiom as the function above, we
 discard the drop's error before creating.
 
 ```elixir
@@ -337,7 +330,7 @@ _ = Arcadic.Trigger.drop(conn, "reading_audit")
   )
 ```
 
-Fire it — creating a `Reading` runs the trigger, which writes to `AuditLog`:
+Create a `Reading` to fire the trigger and write an `AuditLog` record:
 
 ```elixir
 Arcadic.command!(conn, "CREATE VERTEX Reading SET sensor = 'trigger-demo', value = 1.0", %{},
@@ -352,8 +345,8 @@ Arcadic.query!(conn, "SELECT FROM AuditLog", %{}, language: "sql")
 `Arcadic.Geo.create_index!/4` builds a `GEOSPATIAL` index over a **string
 property holding WKT** (ArcadeDB has no native `POINT` schema type); it is
 idempotent by default (`IF NOT EXISTS` unless `if_not_exists: false`).
-Geospatial querying itself rides ordinary `Arcadic.query/4` — here,
-`distance/2` between a WKT column and a literal `point(...)`.
+Run geospatial functions in `Arcadic.query/4`. This query computes the
+distance between a WKT column and a point.
 
 ```elixir
 Arcadic.command!(conn, "CREATE VERTEX TYPE Station IF NOT EXISTS", %{}, language: "sql")
@@ -378,8 +371,8 @@ Arcadic.query!(
 
 ## Beyond this notebook
 
-`Arcadic.MaterializedView` — `create!/3`/`drop!/2` for ArcadeDB's
-`MATERIALIZED VIEW`, parallel to `Function`/`Trigger`/`Geo` above — doesn't get
+`Arcadic.MaterializedView`, `create!/3`/`drop!/2` for ArcadeDB's
+`MATERIALIZED VIEW`, parallel to `Function`/`Trigger`/`Geo` above, doesn't get
 its own cell here, e.g. `Arcadic.MaterializedView.create!(conn,
 "reading_summary", "SELECT sensor, avg(value) AS avg_value FROM Reading GROUP BY sensor")`
 followed by an ordinary `Arcadic.query!(conn, "SELECT FROM reading_summary", %{}, language: "sql")`.
@@ -389,7 +382,7 @@ followed by an ordinary `Arcadic.query!(conn, "SELECT FROM reading_summary", %{}
 Drop the throwaway database when you are done (or before a fresh top-to-bottom
 run). This also tears down anything the sections above created inside it
 (`Reading`, `Metric`, `AuditLog`, `Station`, the trigger, the function, and any
-backups) — the `import_dst`/`restore_check` databases were already dropped
+backups), the `import_dst`/`restore_check` databases were already dropped
 within their own sections.
 
 ```elixir

@@ -15,7 +15,7 @@ defmodule Arcadic.Function do
 
   ## Calling a defined function
 
-  There is **no call wrapper** here (a call wrapper is a query template — a charter non-goal).
+  Call the function in a SQL statement through `Arcadic.query/4`.
   Invoke a defined function inside an ordinary `Arcadic.query/4` via the backtick idiom:
 
       Arcadic.query(conn, "SELECT `math.sum`(:a, :b) AS total", %{"a" => 1, "b" => 2},

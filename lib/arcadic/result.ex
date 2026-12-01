@@ -2,9 +2,9 @@ defmodule Arcadic.Result do
   @moduledoc """
   Normalizes an ArcadeDB command/query response envelope into a list of rows.
 
-  Strips `@props` (serializer noise on projection rows) but KEEPS the record and
-  graph identity keys the data layer needs: `@rid`, `@type`, `@cat` (`"v"`/`"e"`),
-  `@in`, `@out` (edges only). Probe-verified — spec §15 P4/P5/P15.
+  Removes the serializer's `@props` field from each row. Retains the
+  record and graph identity fields `@rid`, `@type`, `@cat`, `@in`,
+  and `@out`.
 
   An EXPLAIN/PROFILE envelope carries its plan under `explainPlan` (never `result`),
   so `normalize/1` returns `{:error, %Arcadic.Error{reason: :use_explain}}` for it

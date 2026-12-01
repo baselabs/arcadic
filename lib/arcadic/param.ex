@@ -16,7 +16,7 @@ defmodule Arcadic.Param do
 
   - **HTTP transport only.** The decode lives in ArcadeDB's HTTP handler; the marker is inert
     over Bolt (Bolt sends the map through unchanged).
-  - **Requires ArcadeDB ≥ 26.5.1** (the marker decode shipped in 26.5.1).
+  - See [Compatibility](compatibility.html) for the minimum server version.
   - **Ambient single-key collision.** ArcadeDB decodes ANY single-key `{"$int8" => …}` /
     `{"$bytes" => …}` in `params` — so a legitimate caller value that happens to be exactly a
     single-key map with that key is reinterpreted as a `byte[]`. `Arcadic.Param` does not cause

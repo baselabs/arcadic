@@ -8,10 +8,10 @@ defmodule Arcadic.Migrator do
 
   ## Crash recovery (the marker contract)
 
-  ArcadeDB session transactions do NOT roll back DDL (live-probed 2026-10-15, v26.10.2:
-  `begin → CREATE TYPE → INSERT → rollback` discards the row but keeps the type), so
-  `up` + version-recording cannot be made atomic. Instead every migration attempt is
-  bracketed by a durable marker row:
+  A session rollback discards transactional row writes and preserves DDL.
+  A statement error leaves the session open. The migrator uses a durable
+  marker row because it cannot commit schema changes and version recording
+  atomically:
 
       up:   INSERT {version, status: "up_started"} → mod.up/1 → UPDATE status "done"
       down: UPDATE status "down_started"            → mod.down/1 → DELETE the row

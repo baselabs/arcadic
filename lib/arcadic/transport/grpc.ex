@@ -5,15 +5,12 @@
 if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
   defmodule Arcadic.Transport.Grpc do
     @moduledoc """
-    Optional gRPC transport over ArcadeDB's gRPC plugin (`GrpcServerPlugin`).
+    Executes queries, transactions, and data operations through ArcadeDB's
+    optional gRPC plugin (`GrpcServerPlugin`).
 
-    Its reason to exist is `query_stream/3`: ArcadeDB's `StreamQuery` in `CURSOR` mode is a
-    **real server cursor** — the server runs the query once and streams `batch_size`-sized
-    batches as the client iterates (O(n), server-paced), where the HTTP transport can only
-    offset-page (O(n²) in the general case) and Bolt streams Cypher only. `execute/4` covers
-    the unary read/write path, and `begin`/`commit`/`rollback` run gRPC session transactions
-    (tx-scoped reads/writes carry the `transaction_id`). The remaining HTTP-shaped admin/server
-    surface (server settings, users, login/logout) stays `:not_supported` — use an HTTP `Conn`.
+    The server runs a streaming query once and sends batches as the caller
+    consumes the stream. Session-scoped requests carry a transaction ID.
+    Use HTTP for server settings, user administration, login, and logout.
 
     ## Selecting it
 
@@ -30,12 +27,10 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
 
     ## Timeouts
 
-    A per-call `timeout:` option or a conn-level `timeout:` reaches EVERY RPC (unary and
-    streaming) as the grpc deadline — the transport no longer silently drops it. Unset, the
-    grpc library's own defaults apply: **10s for unary calls, `:infinity` for streaming** — a
-    long-running unary bulk ingest needs an explicit `timeout:`. The channel OPEN retries once
-    only on a transient (`:unavailable`) failure; a deterministic failure (TLS verification
-    against an untrusted CA) fails immediately at full timeout cost.
+    The per-call or connection-level `:timeout` sets the RPC deadline.
+    See [Connections and transports](connections.html#timeouts) for defaults.
+    The channel opener retries once on `:unavailable` and returns
+    deterministic failures, such as a rejected TLS certificate, immediately.
 
     ## Streaming laziness
 

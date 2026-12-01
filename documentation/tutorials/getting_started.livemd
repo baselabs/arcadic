@@ -1,14 +1,20 @@
 # Getting started with Arcadic
 
+<!--
+SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
+Use this tutorial to connect an Elixir application to ArcadeDB, write and
+read a record, and run a transaction. It also walks through HTTP and Bolt
+streaming, a schema migration, and database administration.
+
+[Open in Livebook](https://livebook.dev/run?url=https%3A%2F%2Fraw.githubusercontent.com%2Fbaselabs%2Farcadic%2Fmain%2Fdocumentation%2Ftutorials%2Fgetting_started.livemd)
+
 ## Setup
 
-`Arcadic` is a lean, framework-agnostic Elixir client for
-[ArcadeDB](https://arcadedb.com) over its HTTP Cypher command API, with an
-optional Bolt transport for the query hot path. It ships Cypher/SQL to ArcadeDB
-and manages connections, sessions, and transactions — the "`postgrex` of
-ArcadeDB".
-
-This notebook needs a running **ArcadeDB**. The quickest way is Docker:
+Start an ArcadeDB instance with HTTP and Bolt:
 
 ```
 docker run -d --name arcadic-quickstart \
@@ -18,8 +24,8 @@ docker run -d --name arcadic-quickstart \
   arcadedata/arcadedb:26.11.1
 ```
 
-Two ports are published: **2480** (the HTTP command API — the default transport)
-and **7687** (Bolt — used by the streaming section below). The
+Two ports are published: **2480** (the HTTP command API, the default transport)
+and **7687** (Bolt, used by the streaming section below). The
 `-Darcadedb.server.plugins=Bolt:...` option enables ArcadeDB's Bolt protocol,
 which is off by default; without it the streaming section can't connect.
 
@@ -29,14 +35,13 @@ which is off by default; without it the streaming section can't connect.
 > Map ArcadeDB's Bolt to a free host port instead (e.g. `-p 7690:7687`) and set
 > `ARCADIC_BOLT_PORT=7690` before launching Livebook.
 
-> **Re-running cells.** The setup cells (connect, create-database) are safe to
-> re-run — the database is created only if it does not already exist, and the data
-> cells use `MERGE`, so they are idempotent. To start completely fresh, run the
-> **Cleanup** cell at the bottom, then run all cells top to bottom.
+> **Re-running cells.** Setup creates the database only if it is absent.
+> The data cells use `MERGE` so you can run them again. To start fresh,
+> run **Cleanup** and then run all cells from top to bottom.
 
-Every connection value can be overridden with an environment variable set before
-you launch Livebook (`ARCADIC_HTTP_URL`, `ARCADIC_BOLT_HOST`, `ARCADIC_BOLT_PORT`,
-`ARCADIC_PASSWORD`); otherwise the defaults match the `docker run` above.
+If you use a different server or credentials, set `ARCADIC_HTTP_URL`,
+`ARCADIC_BOLT_HOST`, `ARCADIC_BOLT_PORT`, or `ARCADIC_PASSWORD` before
+launching Livebook.
 
 ## Install
 
@@ -50,9 +55,8 @@ Mix.install([
 
 ## Connect
 
-`Arcadic.connect/3` builds a pure-data connection handle — no process to
-supervise. We create a throwaway `arcadic_quickstart` database to play in (only if
-it does not already exist, so this cell is safe to re-run).
+`Arcadic.connect/3` builds a connection handle. This cell creates a
+disposable `arcadic_quickstart` database if it is absent.
 
 ```elixir
 http_url = System.get_env("ARCADIC_HTTP_URL", "http://localhost:2480")
@@ -71,9 +75,9 @@ conn = Arcadic.connect(http_url, database, auth: {"root", password})
 
 ## Query and command (parameters only)
 
-Every dynamic value reaches ArcadeDB **only as a bound parameter** (`$name`) —
-never string interpolation. `command/4` writes; `query/4` reads. `MERGE` keeps the
-write idempotent, so re-running this cell does not create duplicate people.
+Bind dynamic values with `$name` placeholders in Cypher. Use `command/4`
+for writes and `query/4` for reads. Here `MERGE` matches existing records
+when you run the cell again.
 
 ```elixir
 {:ok, _} =
@@ -90,9 +94,9 @@ rows
 ## Transactions
 
 `Arcadic.transaction/3` opens an ArcadeDB session, runs the function with a
-session-scoped connection, and commits on normal return. Returning normally
-commits; raising rolls back and reraises; `Arcadic.rollback/2` aborts on purpose
-and yields `{:error, reason}`.
+session-scoped connection, and commits on normal return. An exception
+rolls back and reraises. `Arcadic.rollback/2` aborts and yields
+`{:error, reason}`.
 
 ```elixir
 {:ok, total} =
@@ -121,8 +125,7 @@ result =
 
 ## Other query languages
 
-Cypher is the default, but ArcadeDB is multi-model. Opt into another engine per
-call with `language:` — here, SQL.
+Cypher is the default. Pass `language: "sql"` to run this SQL statement.
 
 ```elixir
 Arcadic.query!(conn, "SELECT name, role FROM Person ORDER BY name", %{}, language: "sql")
@@ -131,14 +134,13 @@ Arcadic.query!(conn, "SELECT name, role FROM Person ORDER BY name", %{}, languag
 ## Inspecting the plan (EXPLAIN)
 
 `Arcadic.explain!/4` prepends `EXPLAIN` and returns the query plan **without running
-the statement** — handy for checking how ArcadeDB will resolve a query (by type scan,
+the statement**, handy for checking how ArcadeDB will resolve a query (by type scan,
 bucket, or index) before you run it for real. It returns a `%{plan, plan_tree, rows}`
 map; `.plan` is the human-readable summary (`plan_tree` holds the raw, transport-defined
 tree and `rows` is empty for EXPLAIN).
 
-> **Careful with its sibling.** `Arcadic.profile!/4` looks similar but **executes** the
-> statement to collect real runtime metrics — on a write it mutates. Don't profile a
-> write unless you want the effect.
+> `Arcadic.profile!/4` executes the statement to measure its runtime.
+> Profiling a write changes data.
 
 ```elixir
 Arcadic.explain!(conn, "SELECT FROM Person", %{}, language: "sql").plan
@@ -146,13 +148,9 @@ Arcadic.explain!(conn, "SELECT FROM Person", %{}, language: "sql").plan
 
 ## Streaming large results over HTTP
 
-`Arcadic.query_stream/4` streams a large read as a lazy `Stream` over the default
-**HTTP** transport — no Bolt setup required (it runs over Bolt too, shown next). It
-pages a WHERE-less `SELECT`/`MATCH` behind the scenes (an `@rid` keyset for SQL) so the
-whole result never has to sit in memory at once, and returns `{:ok, stream}`.
-`chunk_size: 5` is the page size — the rows fetched per round-trip. With only the two
-people seeded above the whole result fits one page, but the cursor pages automatically
-as the type grows.
+`Arcadic.query_stream/4` returns a lazy stream. This SQL statement uses
+`@rid` keyset paging over HTTP. The example requests up to five rows per
+page. See [Stream query results](../how-to/stream-results.md) for paging rules.
 
 ```elixir
 {:ok, page_stream} =
@@ -194,22 +192,14 @@ bolt_conn =
 stream |> Enum.to_list() |> Kino.DataTable.new()
 ```
 
-> **Bolt over TLS.** `Arcadic.Transport.Bolt.setup(scheme: "bolt+s", ...)` is secure by
-> default (verifies the server certificate). This notebook does not demo it: a
-> verify_peer handshake against an untrusted cert can currently wedge ArcadeDB's
-> **shared** Bolt listener server-side (an upstream ArcadeDB defect, not arcadic's — see
-> the [README's TLS section](../README.md#bolt-transport-optional) and
-> [ArcadeData/arcadedb#5106](https://github.com/ArcadeData/arcadedb/issues/5106)).
-> Don't paste a `bolt+s` connect into this notebook against a server you don't control.
+For encrypted Bolt, see [Connections and transports](../topics/client/connections.md#bolt).
 
 ## Migrations
 
-`Arcadic.Migrator` runs `Arcadic.Migration`s in order and records applied versions
-(every attempt is bracketed by a crash-recovery marker — a killed migrator makes the
-next run refuse loudly instead of re-running a possibly half-applied migration;
-see `Migrator.interrupted/1` / `Migrator.resolve/3`)
-in the `_arcadic_migrations` type, so re-running is a no-op. In a real app each
-migration is its own module; here we define and run one inline.
+Define and apply a migration to create the `Widget` type.
+`Arcadic.Migrator` records the applied version and skips it on the next
+run. See [Run and recover migrations](../how-to/migrate-schema.md) for the
+recovery procedure.
 
 ```elixir
 defmodule Quickstart.Migrations.V1 do
@@ -237,8 +227,7 @@ end
 
 ## Schema introspection
 
-`Arcadic.Schema` reads the database's own catalog — the `Widget` type the migration
-above just created shows up here too.
+`Arcadic.Schema` reads the database catalog, which now includes `Widget`.
 
 ```elixir
 Arcadic.Schema.types!(conn)
@@ -260,11 +249,11 @@ allowlist-validated before they reach the wire.
 Two more areas `Arcadic` covers that don't fit a quickstart cell:
 
 - **`Arcadic.Vector`** builds and queries ArcadeDB's `LSM_VECTOR`-backed indexes for
-  similarity search — e.g.
+  similarity search, e.g.
   `Arcadic.Vector.create_dense_index!(conn, "Person", "embedding", 384)`, then
   `Arcadic.Vector.neighbors!/5` for a k-NN lookup.
 - **`Arcadic.Import`/`Arcadic.Export`** wrap ArcadeDB's bulk `IMPORT DATABASE`/`EXPORT
-  DATABASE` commands — e.g.
+  DATABASE` commands, e.g.
   `Arcadic.Export.database!(conn, "backup", with: [format: "jsonl"])` writes a bare,
   allowlisted export name server-side (never a path).
 

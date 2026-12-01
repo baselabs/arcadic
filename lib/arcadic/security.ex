@@ -70,7 +70,7 @@ defmodule Arcadic.Security do
   @doc """
   Create a server user from `%{name:, password:, databases: %{db => [roles]}}` (`databases` optional).
   `name` is `Identifier`-validated; the spec is `Jason.encode`d into the command. The password is never
-  echoed (Rule 3): an unencodable spec (e.g. a non-UTF8 binary) is rejected value-free as
+  echoed. An unencodable spec such as a non-UTF-8 binary returns
   `{:error, :invalid_user_spec}`. Returns `:ok` or a typed error.
   """
   @spec create_user(Conn.t(), map()) :: :ok | {:error, atom() | Exception.t()}

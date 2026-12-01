@@ -2,10 +2,9 @@ defmodule Arcadic.Error do
   @moduledoc """
   A server-returned ArcadeDB error, normalized to a typed `reason`.
 
-  `detail` (statement-shape text — value-free under the params-only rule) is a
-  struct field for debugging, but is QUARANTINED: it appears in neither
-  `Exception.message/1` nor `inspect/1` (AGENTS.md Critical Rule 3). Reach it only
-  via explicit `error.detail`.
+  Exception messages and inspection omit the raw response's diagnostic
+  fields. Read `error.detail` explicitly during controlled debugging and
+  keep it out of logs.
 
   ## `reason` taxonomy
 
@@ -15,10 +14,11 @@ defmodule Arcadic.Error do
   - `:not_idempotent` — a write reached the read-only `/query` endpoint
     (`QueryNotIdempotentException`).
   - `:parse_error` — the statement failed to parse (`Parsing`/`ParseException`).
-  - `:unauthorized` — bad credentials, or an HTTP 403 (`SecurityException`).
-  - `:database_not_found` — the target database doesn't exist
-    (`DatabaseOperationException`; the 26.10 line's 404
-    `DatabaseNotAvailableException`).
+  - `:unauthorized` for missing credentials, rejected credentials, or a request
+    that the server forbids. ArcadeDB can also forbid an import or restore source.
+  - `:database_not_found` for an absent database. Also covers the equivalent
+    server classes `DatabaseOperationException`, `DatabaseNotAvailableException`,
+    and `DatabaseNotFoundException`.
   - `:transaction_error` — a transaction-lifecycle failure, both server-derived
     (`TransactionException`) and client-raised (no active/already-open session;
     a Bolt commit failure).
@@ -36,8 +36,8 @@ defmodule Arcadic.Error do
   - `:server_error` — the generic fallback: an unrecognized HTTP 400 body, or an
     `exception` FQN that matches none of the above.
 
-  Client-side (raised BY arcadic, never by the server — the statement never left
-  the process):
+  The client also produces errors while validating calls or interpreting
+  responses.
 
   - `:use_explain` — `query`/`command` (either transport) or `query_stream` (HTTP)
     was called on a statement that already carries an `EXPLAIN`/`PROFILE` prefix,

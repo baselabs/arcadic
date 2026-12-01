@@ -6,8 +6,7 @@ defmodule Arcadic.FullText do
   The query text and candidate RID list bind as the SQL parameters `:q` and `:rids`.
   The index reference `"Type[property]"` and analyzer class name are interpolated only
   after identifier and dotted-class-name validation. A `FULL_TEXT` index **retro-indexes rows
-  that already exist** when it is created (unlike `LSM_SPARSE_VECTOR`, which does not) — so there is
-  no create-before-load ordering requirement. Full-text is HTTP-only SQL (Bolt is Cypher-only).
+  that already exist**. Use a SQL-capable connection, such as HTTP.
 
   `search/5`'s `property_or_properties` must match an existing FULL_TEXT index by NAME: a
   single-property index is `Type[prop]`, a composite `create_index(conn, T, [a, b])` is `Type[a,b]`

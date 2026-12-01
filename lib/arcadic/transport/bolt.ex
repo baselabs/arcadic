@@ -2,11 +2,12 @@
 if Code.ensure_loaded?(DBConnection) do
   defmodule Arcadic.Transport.Bolt do
     @moduledoc """
-    Native Bolt v4 transport for ArcadeDB. Verified interop
-    (spec §15 P19/P20). Build the `transport_options` with `Arcadic.Transport.Bolt.setup/1`
-    — it returns `[bolt: pool, bolt_opts: resolved]`, so both the query hot path (`:bolt`)
-    AND `query_stream/4` (`:bolt_opts`) work from one call and cannot drift to different
-    hosts/creds. (`start_link/1` returns only the pool ref — use `setup/1` if you also stream.)
+    Runs Cypher queries, transactions, and cursors over native Bolt v4.
+
+    Use `setup/1` to build the transport options. It returns the pool in
+    `:bolt` and the corresponding stream connection options in `:bolt_opts`.
+    Pass both options to `Arcadic.connect/3`. `start_link/1` returns only
+    the pool reference.
 
     Supports the query hot path (`execute/4`), native fun-based transactions
     (`transaction/3`), and a `RETURN 1` health check (`ready?/1`). Server admin

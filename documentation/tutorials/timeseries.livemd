@@ -1,14 +1,19 @@
 # Time-series with Arcadic
 
+<!--
+SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
+Use this tutorial to store sensor readings, query them with PromQL, and
+manage downsampling and continuous aggregates. The notebook uses a
+throwaway time-series database.
+
 ## Setup
 
-`Arcadic.TimeSeries` is a tenant-blind client for ArcadeDB's time-series surface: the
-`TIMESERIES` DDL, InfluxDB line-protocol writes, JSON query/latest reads, PromQL reads
-(instant, range, labels, series), continuous aggregates, and downsampling policies. This
-notebook walks all of it against a throwaway `sensor` type.
-
-This notebook needs a running **ArcadeDB >= 26.7.2** — the `/api/v1/ts` routes don't
-exist on older servers (they answer a plain 404). The quickest way is Docker:
+Start ArcadeDB over HTTP. See [Compatibility](../topics/client/compatibility.md)
+for the time-series server requirement:
 
 ```
 docker run -d --name arcadic-timeseries \
@@ -17,23 +22,16 @@ docker run -d --name arcadic-timeseries \
   arcadedata/arcadedb:26.11.1
 ```
 
-Only the HTTP port (**2480**) is needed — every operation below, including PromQL reads,
-rides the same HTTP endpoint; none of it needs Bolt (see
-[`getting_started.livemd`](getting_started.livemd) for the Bolt transport).
+HTTP on port **2480** serves both time-series requests and PromQL reads.
 
 Every connection value can be overridden with an environment variable set before you
 launch Livebook (`ARCADIC_HTTP_URL`, `ARCADIC_PASSWORD`); otherwise the defaults match
 the `docker run` above.
 
-> **Re-running cells.** The continuous-aggregate and downsampling cells create and drop
-> within the same cell, so they re-run cleanly. The **sensor type** cell is the one
-> exception: `CREATE TIMESERIES TYPE` has no `IF NOT EXISTS` on 26.7.2 (dropping a type
-> that doesn't exist yet is a server error too), so that cell (under **Define the
-> type**) issues an explicit,
-> discarded `drop_type` immediately before `create_type!` — safe to re-run in isolation.
-> **Writing points is append-only by design** (see the callout below) — re-running that
-> section adds more points, it never errors, but the row counts you see will grow with
-> every re-run. Run **Cleanup** at the bottom, then top to bottom, for a clean slate.
+> **Re-running cells.** The aggregate and downsampling cells clean up their
+> own changes. **Define the type** drops any previous sensor type before
+> creating it. Re-running a write cell appends points and increases row
+> counts. Use **Cleanup** before starting again.
 
 ## Install
 
@@ -66,7 +64,7 @@ conn = Arcadic.connect(http_url, database, auth: {"root", password})
 
 ## Define the type
 
-`Arcadic.TimeSeries.create_type!/4` emits `CREATE TIMESERIES TYPE` — a `sensor` type
+`Arcadic.TimeSeries.create_type!/4` emits `CREATE TIMESERIES TYPE`, a `sensor` type
 tagged by `sensor_id`/`location`, carrying `temperature`/`humidity` fields, millisecond
 precision, and a 90-day retention window.
 
@@ -86,14 +84,11 @@ _ = Arcadic.TimeSeries.drop_type(conn, "sensor")
 
 ## Writing points
 
-`Arcadic.TimeSeries.write/3` builds InfluxDB line protocol from structured point maps —
-typed fields, string tags, and an explicit timestamp. Note there are two precision
-grammars: the DDL takes `:millisecond`-style tokens (as in `create_type!` above), while
-the write path takes wire tokens (`:ns | :us | :ms | :s`) — each rejects the other's.
-Wire `:precision` declares the unit of the timestamps you put in the body, independent
-of the type's declared storage `PRECISION`: the timestamps below are epoch-milliseconds,
-hence `precision: :ms`. Omitting it means `:ns` — millisecond timestamps read as
-nanoseconds land every point in January 1970.
+`Arcadic.TimeSeries.write/3` builds InfluxDB line protocol from point maps.
+Pass `precision: :ms` for the epoch-millisecond timestamps below. The
+default wire precision is nanoseconds, which places a millisecond
+timestamp in January 1970. See
+[Time-series precision and delivery](../topics/server/time-series.md) for the units.
 
 ```elixir
 now_ms = System.system_time(:millisecond)
@@ -119,7 +114,7 @@ now_ms = System.system_time(:millisecond)
   )
 ```
 
-`Arcadic.TimeSeries.write_lines/3` is the raw passthrough — useful for relaying an
+`Arcadic.TimeSeries.write_lines/3` is the raw passthrough, useful for relaying an
 already-built batch (e.g. forwarding a Telegraf line) without going through the point-map
 builder.
 
@@ -132,27 +127,13 @@ builder.
   )
 ```
 
-> **Operational contract** (from the `Arcadic.TimeSeries` moduledoc, live-probed on
-> 26.7.2 — read this before relying on retries or mixed-type batches):
->
-> - **Append-only, non-idempotent.** No dedup, no upsert, no server-assigned id: the
->   identical point written twice is TWO rows. A lost response followed by a naive retry
->   duplicates every point in the body. There is no idempotent write path — before
->   retrying an unconfirmed write, verify whether it landed with a windowed `query/3`
->   count over the batch's time range.
-> - **Mixed-body partial swallow.** When at least one line's type exists, lines naming an
->   unknown type are silently dropped (HTTP 204) rather than erroring. Verify with
->   `query/3` or `Arcadic.Schema.types/1` when it matters.
-> - **Unknown FIELD: version-split** — on ArcadeDB ≤ 26.9 a line whose field name is
->   not on the type inserted a zero-filled row (204, no error); on ≥ 26.10 the write is
->   rejected (HTTP 400).
-> - **Unknown tag KEY: version-split** — on ≤ 26.9 an unknown tag key on
->   `query/3`/`latest/3` was silently ignored; on ≥ 26.10 it is rejected.
->   server-side rather than rejected.
+Check existing rows before retrying an unconfirmed write. See
+[Time-series precision and delivery](../topics/server/time-series.md) for
+rules on replay, batch validation, and time units.
 
 ## Querying
 
-A raw window query returns the server's columnar shape — `columns`/`rows`/`count` — for
+A raw window query returns the server's columnar shape, `columns`/`rows`/`count`, for
 every point regardless of tag.
 
 ```elixir
@@ -162,7 +143,7 @@ every point regardless of tag.
 {columns, count}
 ```
 
-`:tags` is a map the server ANDs together — every entry must match.
+A point must match every entry in the `:tags` map.
 
 ```elixir
 {:ok, %{count: s1_count}} =
@@ -175,8 +156,8 @@ every point regardless of tag.
 s1_count
 ```
 
-`:aggregation` with a REQUIRED `:bucket_interval` buckets the window and reduces each
-bucket — here, an hourly `AVG` of `temperature` for `s1`.
+Use `:aggregation` with `:bucket_interval` to reduce each bucket.
+This query calculates an hourly average temperature for `s1`.
 
 ```elixir
 {:ok, %{aggregations: aggregations, buckets: buckets}} =
@@ -203,7 +184,7 @@ Enum.zip(latest_columns, latest) |> Map.new()
 ## PromQL
 
 Every `TIMESERIES` type doubles as a Prometheus metric: the metric name is the type name,
-and tags are labels — no separate registration step. `:time`/`from`/`to` are
+and tags are labels, no separate registration step. `:time`/`from`/`to` are
 epoch-**seconds** here (PromQL convention), unlike `query/3`'s epoch-milliseconds.
 
 ```elixir
@@ -242,9 +223,8 @@ range_result
 
 ## SQL over time-series
 
-`Arcadic.query/4` reaches `sensor` like any other type — the `ts.timeBucket` SQL function
-buckets the timestamp column, and the params-only rule (`:name` placeholders, never
-interpolation) applies here exactly as it does everywhere else in Arcadic.
+Query `sensor` in SQL with `Arcadic.query/4`. The `ts.timeBucket` function
+groups the timestamp column. Bind values with `:name` placeholders.
 
 ```elixir
 {:ok, sql_rows} =
@@ -263,7 +243,7 @@ Kino.DataTable.new(sql_rows)
 
 `Arcadic.TimeSeries.create_aggregate/3` materializes a `SELECT` as a document type,
 refreshed on demand; neither it nor `drop_aggregate/2` has an `IF EXISTS` form, so this
-cell creates, refreshes, reads, and drops within itself — safe to re-run.
+cell creates, refreshes, reads, and drops within itself, safe to re-run.
 
 ```elixir
 :ok =
@@ -295,9 +275,8 @@ add and drop it here too, in the same cell.
 
 ## Prometheus & Grafana integration
 
-The PromQL family above is arcadic's app-facing wrapper for the same data a real
-Prometheus/Grafana deployment would scrape — the wire endpoints below are deployment
-configuration, not something arcadic calls on your behalf.
+Prometheus and Grafana can query the same database directly. Configure
+their endpoints on the deployment that reads the metrics.
 
 Point a Prometheus server's remote-write/remote-read at this database's `/ts` prefix to
 have it treat ArcadeDB as its storage backend:

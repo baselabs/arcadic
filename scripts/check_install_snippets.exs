@@ -61,8 +61,7 @@ defmodule InstallSnippets do
       Enum.flat_map(
         [
           "documentation/**/*.md",
-          "livebooks/**/*.livemd",
-          "notebooks/**/*.livemd",
+          "documentation/**/*.livemd",
           "lib/**/*.ex"
         ],
         &Path.wildcard/1

@@ -36,9 +36,8 @@ priv/plts/
 /.agent/
 /.aider/
 
-# Lifecycle artifacts — brainstorm specs, plans, exec notes, reviews, handoffs.
-# Local-only, NEVER tracked or published. CHARTER.md/AGENTS.md live at the repo
-# root (tracked); published guides live in README.md/notebooks/ (tracked).
+# Local design records and roadmap
 /docs/
+/.kimosabe/ROADMAP.md
 
 .forge/

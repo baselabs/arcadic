@@ -19,7 +19,7 @@ defmodule Arcadic.Ingest do
   - **Value-free** — a row value with no gRPC representation (an integer outside int64, a non-UTF-8
     binary) yields `{:error, :invalid_record}` with NO value echoed; per-row server errors are
     surfaced as `%{row_index, code}` only (the `code` is a server enum; the raw message/field values
-    are NEVER surfaced — Rule 3).
+    are omitted).
   - **Conflict handling** — `:conflict_mode` (`:error` | `:update` | `:ignore` | `:abort`, default
     server) with `:key_columns` (a list of column names) selects upsert-on-conflict behavior.
   - **In a transaction** — `BulkInsert` manages its own transaction server-side and does NOT honor an

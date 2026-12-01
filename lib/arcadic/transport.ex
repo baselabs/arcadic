@@ -1,12 +1,11 @@
 defmodule Arcadic.Transport do
   @moduledoc """
-  The transport seam (charter D2). One implementation ships — `Arcadic.Transport.HTTP`
-  (Req/Finch). A future Bolt adapter implements the same callbacks. Callbacks are
-  SEMANTIC (mode/session), not HTTP-verb-shaped, so a non-HTTP transport can honor
-  them. This behaviour is also the mock seam consumed by `ash_arcadic`'s tests.
+  Defines the callbacks that carry Arcadic operations over a transport.
+  HTTP, Bolt, and gRPC implement this behavior.
 
-  `request` is the logical statement bundle `%{statement: String.t(), params: map(),
-  language: String.t()}`; the transport shapes its own wire format from it.
+  A statement request carries its text, bound parameters, and language.
+  Each transport maps that request and its read or write mode to its
+  wire protocol.
   """
 
   alias Arcadic.{Conn, Error, TransportError}

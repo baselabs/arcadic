@@ -6,7 +6,7 @@ defmodule Arcadic.Export do
   in the target: "Export file cannot contain path change"). `with:` settings (e.g. `format: "jsonl"`,
   `overwrite: true`) reuse `Arcadic.Import`'s no-parens grammar: names `Arcadic.Identifier`-validated,
   values number/boolean/string (string values charset-allowlisted, injection-inert). Tenant-blind;
-  every rejection is value-free (never echoes the name/value — AGENTS.md Rule 3). The success row
+  rejected inputs are omitted from diagnostics. The success row
   (`operation`/`toUrl`/`totalRecords`/…) is top-level-`@props`-stripped by `Result.normalize` (a
   shallow `Map.drop` per row — correct because the export row is flat) via `command/4`.
   """

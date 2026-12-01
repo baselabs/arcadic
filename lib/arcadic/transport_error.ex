@@ -1,7 +1,12 @@
 defmodule Arcadic.TransportError do
   @moduledoc """
-  A transport/network failure with no HTTP response (connection refused, timeout,
-  closed). `reason` is the underlying Mint/Finch reason atom — value-free.
+  Represents a connection or protocol failure. The transport supplies
+  the value-free `reason` atom.
+
+  HTTP examples include `:econnrefused`, `:closed`, and `:timeout`.
+  Bolt may also report `:bolt_protocol_error`, `:transaction_error`,
+  `:cursor_open`, or `:cursor_already_open`. A server-reported failure
+  uses `Arcadic.Error`.
   """
 
   defexception [:reason]

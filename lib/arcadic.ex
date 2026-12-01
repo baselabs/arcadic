@@ -1,26 +1,11 @@
 defmodule Arcadic do
   @moduledoc """
-  A lean, framework-agnostic Elixir client for [ArcadeDB](https://arcadedb.com)
-  over the **HTTP Cypher command API**.
+  Runs queries, writes, and transactions against ArcadeDB from Elixir.
+  HTTP is the default transport. Bolt and gRPC are optional.
 
-  Arcadic is the "`postgrex` of ArcadeDB": it ships Cypher/SQL, manages
-  connections and session transactions, and normalizes responses — nothing more.
-  It is deliberately **tenant-blind and framework-agnostic**. Multitenancy,
-  classification, and Ash resources live one layer up, in `ash_arcadic`.
-
-      conn = Arcadic.connect("http://localhost:2480", "mydb", auth: {"root", pass})
-      {:ok, rows} = Arcadic.query(conn, "MATCH (n:User) RETURN n LIMIT $lim", %{"lim" => 10})
-      {:ok, [user]} = Arcadic.command(conn, "CREATE (u:User {name:$n}) RETURN u", %{"n" => "Jo"})
-
-      {:ok, result} = Arcadic.transaction(conn, fn tx ->
-        Arcadic.command!(tx, "MERGE (u:User {id:$id})", %{"id" => "u1"})
-      end)
-
-  All dynamic values reach ArcadeDB **only as bound parameters** — `$name` for
-  Cypher, `:name` for SQL (the `language:` opt selects the dialect) — never string
-  interpolation. Use `explain/4`/`profile/4` to inspect a statement's execution
-  plan without guessing: `explain` is plan-only, `profile` executes the
-  statement (a write mutates).
+  Bind dynamic values with Cypher's `$name` or SQL's `:name`. Choose the
+  dialect with `:language`. The calling application owns policy and data
+  classification.
   """
 
   alias Arcadic.{Conn, Opts, Telemetry}
@@ -48,8 +33,11 @@ defmodule Arcadic do
     do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
 
   @doc """
-  Run a read statement (`POST /api/v1/query`). The server rejects non-idempotent
-  statements. Returns `{:ok, rows}` or `{:error, Arcadic.Error.t() | Arcadic.TransportError.t()}`.
+  Runs a read statement and returns rows or a structured error.
+
+  Options: `:language` (default `"cypher"`), `:limit`, `:serializer`,
+  `:timeout`, and `:request_timeout`. The HTTP read endpoint rejects
+  non-idempotent statements.
   """
   @spec query(Conn.t(), String.t(), map(), keyword()) :: {:ok, [map()]} | {:error, Exception.t()}
   def query(%Conn{} = conn, statement, params, opts) do
@@ -67,24 +55,16 @@ defmodule Arcadic do
     do: bang(query(conn, statement, params, opts))
 
   @doc """
-  Run a write statement (`POST /api/v1/command`). Returns `{:ok, rows}` or
-  `{:error, Arcadic.Error.t() | Arcadic.TransportError.t()}`.
+  Runs a write statement and returns rows or a structured error.
 
-  `:auto_commit` (boolean) is forwarded as-is to ArcadeDB's `autoCommit` body
-  param — a faithful passthrough, not arcadic-interpreted. `auto_commit: false`
-  outside an explicit `transaction/3` means the write is not auto-committed
-  (the server's semantic, not arcadic's).
+  Options: `:language`, `:limit`, `:serializer`, `:timeout`,
+  `:request_timeout`, `:auto_commit`, and `:retries`. HTTP passes
+  `:auto_commit` through to ArcadeDB's `autoCommit` request field.
 
-  `:retries` (non-neg integer) is forwarded to ArcadeDB's `retries` body param: the
-  SERVER re-executes the statement on an optimistic-lock conflict
-  (`ConcurrentModificationException` — e.g. concurrent writes contending on one
-  type's buckets). An autocommit statement is all-or-nothing, so the retry is
-  idempotency-safe by construction (nothing was applied on the failed attempt) —
-  this is the recommended option for CONCURRENT writers (probed 2026-07-15: 100
-  concurrent same-type creates on a default-bucket type, ~85 conflicts without →
-  0 with `retries: 10`). Inside a session transaction the param is a no-op —
-  conflicts there surface at COMMIT; use `transaction/3` with `:retry` (the
-  managed closure retry) for that case.
+  For an HTTP autocommit write, `:retries` asks the server to repeat
+  the statement after a concurrent modification. Session writes report
+  conflicts at commit. See [Transactions and retries](reliability.html)
+  for replay boundaries and transaction retries.
   """
   @spec command(Conn.t(), String.t(), map(), keyword()) ::
           {:ok, [map()]} | {:error, Exception.t()}
@@ -113,9 +93,9 @@ defmodule Arcadic do
     do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
 
   @doc """
-  Fire-and-forget write: sends `awaitResponse: false`; the server enqueues and
-  returns HTTP 202. Returns `:ok` on enqueue — the caller CANNOT confirm the write
-  landed (that is the defined semantic; use `command/4` for confirmable writes).
+  Submits an asynchronous HTTP write. Returns `:ok` when the server
+  accepts it with HTTP 202. Use `command/4` when you need the write result.
+  Accepts the same options as `command/4`.
   """
   @spec command_async(Conn.t(), String.t(), map(), keyword()) :: :ok | {:error, Exception.t()}
   def command_async(%Conn{} = conn, statement, params, opts) do
@@ -321,6 +301,10 @@ defmodule Arcadic do
   `%Arcadic.TransportError{reason: :timeout}`. Any protocol error mid-stream RAISES
   a typed error; the connection is always torn down on completion, early halt, or
   error.
+
+  **gRPC** opens a server cursor on the first pull. It passes the transaction
+  ID when given a session-scoped connection. Finish consuming that stream
+  before the transaction ends. A halt cancels the cursor on a pooled channel.
   """
   @spec query_stream(Conn.t(), String.t(), map(), keyword()) ::
           {:ok, Enumerable.t()} | {:error, Arcadic.Error.t()}

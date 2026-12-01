@@ -1,10 +1,8 @@
 defmodule Arcadic.Record do
   @moduledoc """
-  Single-record CRUD over gRPC — create/lookup/update/delete a record by its `@rid`, working in
-  **raw maps** (no typed Node/Edge decode; that stays `ash_arcadic`'s job — charter-compatible).
-  A convenience surface over the gRPC `CreateRecord`/`LookupByRid`/`UpdateRecord`/`DeleteRecord`
-  RPCs; everything here is also reachable via `Arcadic.command`/`query` with SQL/Cypher. gRPC-only:
-  an HTTP/Bolt conn returns `:not_supported`.
+  Creates, looks up, updates, and deletes records through ArcadeDB's gRPC
+  record API. Use an `@rid` to address an existing record. Lookups return
+  raw property maps. An HTTP or Bolt connection returns `:not_supported`.
 
       {:ok, rid} = Arcadic.Record.create(grpc_conn, "Person", %{"name" => "Ada"})
       {:ok, %{"name" => "Ada", "@rid" => ^rid}} = Arcadic.Record.lookup(grpc_conn, rid)

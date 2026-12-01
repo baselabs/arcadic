@@ -4,7 +4,7 @@ defmodule Arcadic.Identifier do
   statement (database names, labels, property names).
 
   Values are never identifiers — they ride the `params` map. This guards the
-  identifier surface only (AGENTS.md Critical Rule 2). A failure carries the
+  identifier surface only. A failure carries the
   invalid-SHAPE fact only, never the offending string (it may be attacker-
   controlled or contain a secret).
   """

@@ -1,40 +1,16 @@
 defmodule Arcadic.TimeSeries do
   @moduledoc """
-  ArcadeDB time-series — tenant-blind client for the `/api/v1/ts/<db>` wire family (InfluxDB
-  line-protocol write, JSON query/latest, PromQL reads) plus the `TIMESERIES` DDL, downsampling
-  policies, and continuous aggregates. Requires ArcadeDB >= 26.7.2 (older servers answer the
-  `/ts` routes with a plain 404 `%Arcadic.Error{http_status: 404}`).
+  Manages time-series schema and data in ArcadeDB. It writes InfluxDB
+  line protocol and reads JSON or PromQL results through HTTP. Schema,
+  downsampling, and continuous-aggregate commands use SQL.
 
-  DDL and continuous-aggregate statements ride `Arcadic.command/4` (`language: "sql"` — SQL-only
-  over Bolt, like `Arcadic.Schema`). The wire family rides optional transport callbacks
-  implemented by the HTTP transport only; on any other transport those functions return
-  `{:error, %Arcadic.Error{reason: :not_supported}}`.
+  A transport without time-series wire callbacks returns `:not_supported`
+  for writes and reads. Invalid identifiers return `:invalid_identifier`.
+  Invalid option values raise a value-free `ArgumentError`.
 
-  Identifiers (type/column/tag/field names) are `Arcadic.Identifier`-validated; grammar tokens
-  (column types, duration units, precisions, aggregation functions) are positive-allowlisted.
-  The two rejection channels differ: an invalid identifier returns `{:error, :invalid_identifier}`,
-  while an invalid opt value (column-type token, duration, precision, shard count) raises a
-  value-free `ArgumentError`. Point values are DATA (line protocol / JSON / URL params), never
-  statement text.
-
-  ## Operational contract — write path (each clause live-probed on 26.7.2)
-
-  - **Append-only, non-idempotent.** No dedup, no upsert, no server-assigned id: the identical
-    point written twice is TWO rows. A lost response followed by a naive retry **duplicates every
-    point in the body** (the same non-confirmability class as `Arcadic.Bulk.ingest/3`).
-  - **Mixed-body partial swallow.** When at least one line's type exists, lines naming an UNKNOWN
-    type are **silently dropped** (HTTP 204). The loud 400 `Unknown timeseries type(s)` fires only
-    when every line's type is unknown. `write/3` guarantees syntactic validity by construction,
-    but cannot know server type existence (tenant-blind, no schema cache) — a typo'd `type:` in a
-    mixed batch is silent. Verify with `query/3` or `Arcadic.Schema.types/1` when it matters.
-  - **Unknown FIELD zero-fill.** A line whose field name is not on the type inserts a
-    **zero-filled row** (204, no error).
-  - **int64 bound.** An integer field value or timestamp outside signed int64
-    (±9223372036854775807/8) is a 204 + **silent line drop** server-side (probed both signs) —
-    `write/3` raises value-free client-side instead, including on a `DateTime` whose converted
-    value overflows. This bound is part of the "syntactic validity by construction" guarantee.
-  - **Unknown tag KEY fails open** on `query/3`/`latest/3` (the filter is ignored server-side).
-  - `write_lines/3` (raw passthrough) additionally inherits the malformed-line silent-skip.
+  See [Time-series precision and delivery](time-series.html) for the
+  operational contract and [Compatibility](compatibility.html) for the
+  server floor.
   """
 
   alias Arcadic.{Conn, Error, Identifier, Opts, Telemetry}
@@ -70,8 +46,7 @@ defmodule Arcadic.TimeSeries do
     * `:retention` / `:compaction_interval` — `t:duration/0`.
 
   Clause order is the grammar's FIXED order (SHARDS → RETENTION → COMPACTION_INTERVAL); units
-  emit as plural tokens. There is no `IF NOT EXISTS` (absent from the 26.7.2 grammar) — creating
-  an existing type is a server error. Value-free on any invalid name/token/option.
+  emit as plural tokens. The statement has no `IF NOT EXISTS`. Creating an existing type returns a server error. Value-free on any invalid name/token/option.
   """
   @spec create_type(Conn.t(), String.t(), String.t(), keyword()) ::
           :ok | {:error, atom() | Exception.t()}
@@ -289,7 +264,7 @@ defmodule Arcadic.TimeSeries do
   `opts`: `:precision` (`:ns` default | `:us` | `:ms` | `:s`), `:timeout` (ms).
 
   Read the moduledoc **Operational contract** before relying on retries or mixed-type batches.
-  Value-free on every invalid input (Rule 3): shape violations raise with static messages; a bad
+  On invalid input, shape violations raise with static messages; a bad
   name returns `{:error, :invalid_identifier}`; caller values never appear in an error.
   """
   @spec write(Conn.t(), [map()], keyword()) :: :ok | {:error, atom() | Exception.t()}

@@ -244,10 +244,9 @@ defmodule Arcadic.Server do
     do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
 
   @doc """
-  Shut the server down (`shutdown`). **DESTRUCTIVE — halts shared infrastructure.** The server stops
-  responding mid-request, so a SUCCESSFUL shutdown typically surfaces as
-  `{:error, %Arcadic.TransportError{reason: :closed}}` (connection reset), not `:ok` — treat a
-  transport-closed error here as success, not a retryable failure.
+  Stops the server. A successful shutdown can close the connection before
+  Arcadic receives a confirmation. If the call returns a transport error
+  with reason `:closed`, verify the server state before retrying.
   """
   @spec shutdown(Conn.t()) :: :ok | {:error, Exception.t()}
   def shutdown(%Conn{} = conn),

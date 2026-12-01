@@ -1,15 +1,19 @@
 # GraphRAG with Arcadic
 
+<!--
+SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+
+SPDX-License-Identifier: MIT
+-->
+
+Use this tutorial to build and search a small knowledge graph with Arcadic.
+Load people, documents, and edges, then combine text and vector rankings
+with Cypher traversal. GraphRAG uses relationships to extend retrieval
+beyond similarity search.
+
 ## Setup
 
-**GraphRAG** augments retrieval-augmented generation with a knowledge graph: entities
-and their relationships give a retriever a second axis (multi-hop traversal) alongside
-similarity search. This notebook builds a tiny graph — people, documents, and the edges
-between them — then walks every retrieval primitive `Arcadic` ships: bulk graph ingest,
-idempotent upsert, dense and sparse vector indexes, full-text search, hybrid fusion,
-INT8-quantized vectors, and a Cypher traversal.
-
-This notebook needs a running **ArcadeDB**. The quickest way is Docker:
+Start ArcadeDB with its HTTP port available:
 
 ```
 docker run -d --name arcadic-graphrag \
@@ -18,8 +22,7 @@ docker run -d --name arcadic-graphrag \
   arcadedata/arcadedb:26.11.1
 ```
 
-Only the HTTP port (**2480**) is needed — every operation below (`Bulk`, `FullText`,
-`Vector`, `Param`) is HTTP-only; none of it runs over Bolt.
+This tutorial uses HTTP on port **2480**.
 
 Every connection value can be overridden with an environment variable set before you
 launch Livebook (`ARCADIC_HTTP_URL`, `ARCADIC_PASSWORD`); otherwise the defaults match
@@ -67,14 +70,13 @@ conn = Arcadic.connect(http_url, database, auth: {"root", password})
 
 ## 1. Build a small knowledge graph
 
-`Arcadic.Bulk.ingest/3` bulk-creates vertices and edges in one POST to ArcadeDB's batch
-endpoint — structured record ingest, not statement text, so it is injection-inert. It
-does not create schema, so the vertex/edge types must already exist.
+`Arcadic.Bulk.ingest/3` creates vertices and edges in a single HTTP batch.
+The batch carries structured records. Create the vertex and edge types first.
 
-Each **vertex** record carries an `"@id"` — a string that is only a *temporary handle*
+Each **vertex** record carries an `"@id"`, a string that is only a *temporary handle*
 for wiring edges within this one batch; it is never persisted as a property. Each
 **edge** record's `"@from"`/`"@to"` reference those `"@id"` values. Because `"@id"` isn't
-persisted, we also give each vertex a real `"id"` property — the stable business key
+persisted, we also give each vertex a real `"id"` property, the stable business key
 we'll `MATCH`/`MERGE` on in later cells, after the batch handles are long gone. The
 `200` response's `id_mapping` maps every temporary `"@id"` to the real RID ArcadeDB
 assigned it.
@@ -144,11 +146,9 @@ counts.id_mapping
 
 ## 2. Batched upsert (UNWIND)
 
-`Bulk.ingest` is fast but **create-only** — a retry after a lost response duplicates
-every record. For an *idempotent* batch write, use the `UNWIND $rows` idiom over
-`Arcadic.command/4` instead: one `MERGE` per unwound row, matched on the real `id`
-property (not a batch-scoped `"@id"`). This updates Alice's role and adds a new person,
-Carol, who was not part of the original bulk load.
+`Arcadic.Bulk.ingest/3` creates records on every call. For a replayable
+upsert, pass rows to `Arcadic.command/4` and `MERGE` each row on its
+persistent `id` property. This updates Alice's role and adds Carol.
 
 ```elixir
 rows = [
@@ -173,10 +173,8 @@ Arcadic.query!(conn, "MATCH (p:Person) RETURN count(p) AS total", %{})
 search over a float embedding. `create_sparse_index!/5` builds an `LSM_SPARSE_VECTOR`
 index over a `(tokens, weights)` pair for a learned-sparse / BM25-style search.
 
-**Ordering matters for the sparse index** (version-split): on ArcadeDB ≤ 26.9 a
-sparse index does **not** retro-index rows that already exist — only rows
-written *after* the index is created become searchable. We create both indexes before
-setting any vector data on the `Document` rows the bulk step above already created.
+Create indexes before assigning vectors. Check
+[Compatibility](../topics/client/compatibility.md) for sparse-index backfill behavior.
 
 ```elixir
 Arcadic.command!(conn, "CREATE PROPERTY Document.embedding IF NOT EXISTS ARRAY_OF_FLOATS", %{}, language: "sql")
@@ -219,9 +217,9 @@ Arcadic.command!(
 
 ## 4. Full-text index + search
 
-`Arcadic.FullText.create_index/4` builds a Lucene-backed `FULL_TEXT` index. Unlike the
-sparse vector index above, `FULL_TEXT` **does** retro-index existing rows — the three
-`Document`s the bulk step created are searchable immediately, no reload required.
+`Arcadic.FullText.create_index/4` builds a Lucene-backed `FULL_TEXT` index
+that covers existing rows. The three documents are searchable as soon as
+the index is ready.
 
 `search/5` with `with_score: true` projects the BM25 relevance score alongside each row.
 
@@ -238,8 +236,8 @@ Kino.DataTable.new(rows)
 
 ## 5. Hybrid retrieval (fuse)
 
-`Arcadic.Vector.fuse/3` runs several heterogeneous neighbor subqueries — dense, sparse,
-and/or full-text — and returns one fused, re-ranked list (reciprocal-rank fusion by
+`Arcadic.Vector.fuse/3` runs several heterogeneous neighbor subqueries, dense, sparse,
+and/or full-text, and returns one fused, re-ranked list (reciprocal-rank fusion by
 default). Here we combine all three modalities: a dense arm (nearest to `doc1`'s embedding
 direction), a sparse arm (nearest to `doc1`'s learned-sparse `(tokens, weights)`
 signature, using the values loaded in Section 3), and a full-text arm (`"graph"`). `doc1`
@@ -260,9 +258,8 @@ Kino.DataTable.new(rows)
 ## 6. INT8-quantized ingest
 
 `Arcadic.Param.int8/1` wraps a list of signed bytes (`-128..127`) as ArcadeDB's `$int8`
-typed-param marker, decoded server-side into a `BINARY` property — a compact way to
-store a quantized embedding signature. **Requires ArcadeDB ≥ 26.5.1; HTTP-only** (the
-decode lives in ArcadeDB's HTTP command handler — inert over Bolt).
+typed-parameter marker. ArcadeDB decodes it into a `BINARY` property over
+HTTP. See [Compatibility](../topics/client/compatibility.md) for the server floor.
 
 ```elixir
 Arcadic.command!(conn, "CREATE PROPERTY Document.signature IF NOT EXISTS BINARY", %{}, language: "sql")
@@ -283,7 +280,7 @@ Arcadic.query!(conn, "SELECT signature FROM Document WHERE id = :id", %{"id" => 
 
 The graph half of graphRAG: instead of (or alongside) similarity search, hop across
 relationships to pull in context. Starting from Alice, follow `KNOWS` to a contact, then
-`WROTE` to that contact's documents — "documents written by people Alice knows."
+`WROTE` to that contact's documents, "documents written by people Alice knows."
 
 ```elixir
 Arcadic.query!(

@@ -76,7 +76,7 @@ defmodule Arcadic.MixProject do
     [
       maintainers: ["rjpalermo"],
       files:
-        ~w(lib .formatter.exs mix.exs README* LICENSE* CHANGELOG* usage-rules.md CONTRIBUTING.md notebooks),
+        ~w(lib .formatter.exs mix.exs README* LICENSE* CHANGELOG* usage-rules.md CONTRIBUTING.md SECURITY.md documentation),
       licenses: ["MIT"],
       links: %{
         "GitHub" => @source_url,
@@ -91,6 +91,11 @@ defmodule Arcadic.MixProject do
       source_ref: "baselabs_arcadic-v#{@version}",
       source_url: @source_url,
       extras: extras(),
+      groups_for_extras: [
+        Tutorials: ~r"^documentation/tutorials/",
+        Topics: ~r"^documentation/topics/",
+        "How-to": ~r"^documentation/how-to/"
+      ],
       groups_for_modules: [
         Core: [
           Arcadic,
@@ -135,10 +140,12 @@ defmodule Arcadic.MixProject do
     ]
   end
 
-  # Every notebook the package ships is also a docs page, so a new notebook needs no edit here.
   defp extras do
-    ["README.md" | Enum.sort(Path.wildcard("notebooks/*.livemd"))] ++
-      ["usage-rules.md", "CHANGELOG.md", "CONTRIBUTING.md", "LICENSE"]
+    [{"README.md", title: "Home"}] ++
+      Path.wildcard("documentation/tutorials/*.livemd") ++
+      Path.wildcard("documentation/topics/**/*.md") ++
+      Path.wildcard("documentation/how-to/*.md") ++
+      ["usage-rules.md", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md", "LICENSE"]
   end
 
   defp aliases do

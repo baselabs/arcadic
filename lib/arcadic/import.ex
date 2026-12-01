@@ -11,7 +11,7 @@ defmodule Arcadic.Import do
   import settings are developer config: names are `Arcadic.Identifier`-validated; number/boolean
   values are interpolated bare, and string values are single-quoted behind a positive ASCII charset
   allowlist (`'` / `\\` / control / non-ASCII excluded) — injection-inert either way. Every rejection
-  is value-free (never echoes the offending URL / name / value — AGENTS.md Rule 3).
+  omits the offending URL, setting name, and setting value.
 
   ## Security & operational notes
 
@@ -24,12 +24,8 @@ defmodule Arcadic.Import do
   `fromUrl` and a failed import's `error.detail` (quarantined from `message/1`/`inspect/1` but
   reachable) may echo it — do not embed credentials in the URL, or redact before logging.
 
-  For an incremental (create → bulk-load → index) load, order it yourself: create the type,
-  load the rows (a `command/4` loop or a `transaction/3`), then create the index — a `LSM_TREE`
-  or dense `LSM_VECTOR` index retro-indexes existing rows, but a `LSM_SPARSE_VECTOR` index must
-  be created BEFORE the load (it does not retro-index; see `Arcadic.Vector`). arcadic ships no
-  index-deferral helper because the correct ordering is index-type-specific and arcadic is
-  tenant-blind.
+  See [Load data](load-data.html) for the order of type creation, data load,
+  and index creation.
   """
   alias Arcadic.{Conn, Opts}
 
@@ -52,10 +48,9 @@ defmodule Arcadic.Import do
   `{:ok, rows}` (rows carry `operation`/`fromUrl`/`parsedRecords`/`result`) or
   `{:error, Arcadic.Error.t() | Arcadic.TransportError.t()}`.
 
-  A 2xx whose result row reports `"result" => "FAIL"` (ArcadeDB ≥ 26.10 moves import-setting
-  failures INTO the result row instead of an HTTP error — live-probed 2026-10-15) returns
-  `{:error, %Arcadic.Error{reason: :import_failed}}`; the row's server text rides the
-  quarantined `detail` field, never `message/1`.
+  When a 2xx response contains a result row with `"result" => "FAIL"`, returns
+  `{:error, %Arcadic.Error{reason: :import_failed}}`. The raw diagnostic stays
+  in the error's `detail` field and is omitted from the exception message.
 
   `opts`: `with` — a keyword list of import settings whose values are numbers, booleans, or
   allowlisted strings (e.g. `with: [commitEvery: 100, wal: false, mapping: "map.json"]`).

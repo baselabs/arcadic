@@ -1,13 +1,21 @@
 defmodule Arcadic.Transport.HTTP do
   @moduledoc """
-  The HTTP Cypher transport (the only implementation of `Arcadic.Transport`).
+  Runs Arcadic operations over ArcadeDB's HTTP API using Req and Finch.
 
-  Reads go to `/api/v1/query/<db>` (server-enforced idempotent), writes to
-  `/api/v1/command/<db>`. The `arcadedb-session-id` header is echoed on every
-  request whenever `conn.session_id` is set, so reads and writes inside a
-  transaction are session-scoped. Req's own client retry is disabled — retry
-  semantics are the caller's (`retries:` body param) and the error taxonomy's.
-  HTTP redirects return a value-free `:http_redirect` error without replaying the request.
+  Reads use `POST /api/v1/query/<db>` and writes use
+  `POST /api/v1/command/<db>`. Both send the statement's `language`,
+  `command`, and `params`. ArcadeDB rejects non-idempotent reads.
+  The client returns rows from the `result` key. See `Arcadic.Result`
+  for normalization.
+
+  Session transactions use `POST /api/v1/begin/<db>`. By default the
+  request has no body. An explicit body must include `isolationLevel`.
+  The begin response supplies the `arcadedb-session-id` header. The
+  transport sends it on statements and on commit or rollback.
+
+  `GET /api/v1/ready` returning 204 indicates readiness. The transport
+  rejects redirects as `:http_redirect` and disables Req retries.
+  ArcadeDB handles statement retries through the `:retries` option.
   """
 
   @behaviour Arcadic.Transport
