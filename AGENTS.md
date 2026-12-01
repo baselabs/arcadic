@@ -63,5 +63,4 @@ arguments.
 Follow the repository's documentation layout under `documentation/`. Keep
 package entries aligned with `.github/hex-packages.json`. Install snippets
 describe the advertised version and CI compares them to Hex requirements.
-Keep charters, designs, and reviews in ignored `docs/` and public-repository
-roadmaps in the ignored `.kimosabe/ROADMAP.md` path.
+Keep charters, designs, and reviews in the ignored `docs/` directory.

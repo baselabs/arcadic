@@ -40,8 +40,7 @@ priv/plts/
 /.agent/
 /.aider/
 
-# Local design records and roadmap
+# Local design records
 /docs/
-/.kimosabe/ROADMAP.md
 
 .forge/
