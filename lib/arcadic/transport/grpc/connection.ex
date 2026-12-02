@@ -319,14 +319,7 @@ if Code.ensure_loaded?(Protobuf) do
       case :queue.out(state.cursor.queue) do
         {{:value, {reply, bytes}}, queue} ->
           %{cursor: %{ref: ref}} = state
-
-          state =
-            update_in(state.requests, fn requests ->
-              if Map.has_key?(requests, ref),
-                do: update_in(requests[ref].response.buffered_bytes, &(&1 - bytes)),
-                else: requests
-            end)
-
+          state = %{state | requests: release_bytes(state.requests, ref, bytes)}
           state = put_in(state.cursor.queue, queue)
           GenServer.reply(state.waiter, {:ok, reply})
           %{state | waiter: nil}
@@ -339,6 +332,11 @@ if Code.ensure_loaded?(Protobuf) do
           state
       end
     end
+
+    defp release_bytes(requests, ref, bytes) when is_map_key(requests, ref),
+      do: update_in(requests[ref].response.buffered_bytes, &(&1 - bytes))
+
+    defp release_bytes(requests, _ref, _bytes), do: requests
 
     defp cancel_request(state, ref, result) do
       finish(%{state | socket: Client.cancel(state.socket, ref)}, ref, result)

@@ -52,14 +52,15 @@ if Code.ensure_loaded?(Protobuf) do
           Connection.request(pid, Map.fetch!(@rpc, operation), opts[:metadata], frame, deadline)
         end
 
-        case Process.whereis(ChannelPool) do
-          nil ->
-            on_connection(endpoint, deadline, request)
-
-          pool ->
-            with {:ok, pid} <- ChannelPool.checkout(pool, endpoint, deadline), do: request.(pid)
-        end
+        run_unary(Process.whereis(ChannelPool), endpoint, deadline, request)
       end
+    end
+
+    defp run_unary(nil, endpoint, deadline, request),
+      do: on_connection(endpoint, deadline, request)
+
+    defp run_unary(pool, endpoint, deadline, request) do
+      with {:ok, pid} <- ChannelPool.checkout(pool, endpoint, deadline), do: request.(pid)
     end
 
     defp on_connection(endpoint, deadline, fun) do
