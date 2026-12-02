@@ -7,7 +7,7 @@ if Code.ensure_loaded?(Protobuf) do
     @moduledoc false
 
     alias Arcadic.{Conn, Error, TransportError}
-    alias Arcadic.Transport.Grpc.{Connection, Response}
+    alias Arcadic.Transport.Grpc.{ChannelPool, Connection, Response}
     alias Com.Arcadedb.Grpc, as: Proto
     alias Mint.HTTP2
 
@@ -45,10 +45,25 @@ if Code.ensure_loaded?(Protobuf) do
       deadline = deadline(opts[:timeout] || @default_unary_timeout)
 
       with {:ok, endpoint} <- endpoint(conn),
-           {:ok, frame} <- Response.frame(request),
-           {:ok, pid} <- Connection.start(endpoint, deadline, self()) do
-        try do
+           {:ok, frame} <- Response.frame(request) do
+        request = fn pid ->
           Connection.request(pid, Map.fetch!(@rpc, operation), opts[:metadata], frame, deadline)
+        end
+
+        case Process.whereis(ChannelPool) do
+          nil ->
+            on_connection(endpoint, deadline, request)
+
+          pool ->
+            with {:ok, pid} <- ChannelPool.checkout(pool, endpoint, deadline), do: request.(pid)
+        end
+      end
+    end
+
+    defp on_connection(endpoint, deadline, fun) do
+      with {:ok, pid} <- Connection.start(endpoint, deadline, self()) do
+        try do
+          fun.(pid)
         after
           Connection.close(pid)
         end

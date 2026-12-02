@@ -14,7 +14,7 @@ network resources, while the application chooses the database and credentials.
 | --- | --- | --- |
 | HTTP | Cypher or SQL, other server-supported languages, administration, time-series, and paged reads. | Included via Req and Finch. |
 | Bolt | Cypher queries, transactions, and lazy cursors, including cursors within a transaction. | `db_connection` |
-| gRPC | Server-cursor streams, transactions, graph or document ingest, record CRUD, and supported database administration. | `grpc` and `protobuf` |
+| gRPC | Server-cursor streams, transactions, graph or document ingest, record CRUD, and supported database administration. | `protobuf` |
 
 See [Compatibility](compatibility.md) for optional dependency requirements.
 Arcadic keeps policy and classification in the calling application. For Ash
@@ -61,16 +61,17 @@ connection for schema introspection and vector search.
 
 ## gRPC
 
-Enable ArcadeDB's gRPC plugin, add the optional dependencies, and select
+Enable ArcadeDB's gRPC plugin, add the optional `protobuf` dependency, and select
 `Arcadic.Transport.Grpc` with a `grpc://host:port` URL. Use `grpcs://` or
 `transport_options: [tls: true]` for TLS. It verifies peers using the OS
 trust store by default. Supply `:cacertfile` or `:cacerts` for a custom CA.
 Providing both returns `:invalid_transport_options` when opening a channel.
 
 Add `{Arcadic.Transport.Grpc.ChannelPool, []}` to your supervision tree to
-reuse HTTP/2 channels by endpoint. A caller opens a new channel outside the
-pool process, so one slow connection does not block other checkouts. Without
-the pool, each call opens its own channel.
+reuse HTTP/2 connections for unary calls. The endpoint and TLS trust
+configuration determine which connection a call uses. A connection opens
+outside the pool process. Without the pool, each unary call has its own
+connection. Cursors and streamed ingest use dedicated connections.
 
 Use HTTP for bearer authentication, consistency bookmarks, multi-host failover,
 server settings, and time-series wire requests.
@@ -78,9 +79,10 @@ server settings, and time-series wire requests.
 ## Timeouts
 
 `:timeout` bounds each HTTP receive chunk or Bolt receive operation and sets a
-gRPC deadline. With no explicit gRPC deadline, the library defaults to ten
+gRPC deadline. With no explicit gRPC deadline, the client defaults to ten
 seconds for unary RPCs and `:infinity` for streams. Set a deadline for a unary
-bulk ingest that can take longer.
+bulk ingest that can take longer. Reconcile an `:outcome_unknown` result
+before repeating the operation.
 
 `:request_timeout` bounds the complete HTTP response, including a response
 that keeps sending small chunks. Set either bound when connecting or override

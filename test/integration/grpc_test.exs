@@ -2,9 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-# The gRPC transport exists only on a host whose Elixir runs the grpc dependency chain;
-# the condition is the one lib/arcadic/transport/grpc.ex compiles under.
-if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
+if Code.ensure_loaded?(Protobuf) do
   defmodule Arcadic.Integration.GrpcTest do
     @moduledoc """
     Live proofs for the optional `Arcadic.Transport.Grpc` against an ArcadeDB with the gRPC plugin
@@ -795,7 +793,7 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
       {:ok, pool} = ChannelPool.start_link([])
       on_exit(fn -> if Process.alive?(pool), do: GenServer.stop(pool) end)
 
-      # a mix of unary read, a server-cursor stream, and a ping all work through the pooled channel
+      # Unary reads and pings use the pool. The cursor uses its own connection.
       assert {:ok, rows} =
                Grpc.execute(
                  c,

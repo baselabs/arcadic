@@ -2,11 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-# Compile-guarded: this transport references the generated gRPC stubs and `GRPC.Stub`,
-# which only exist when the optional :grpc + :protobuf deps are present. HTTP/Bolt-only
-# consumers (who don't add those deps) skip this module cleanly — same pattern as the
-# generated proto file it drives.
-if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
+if Code.ensure_loaded?(Protobuf) do
   defmodule Arcadic.Transport.Grpc do
     @moduledoc """
     Executes queries, transactions, and data operations through ArcadeDB's
@@ -24,58 +20,52 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
             auth: {"root", System.fetch_env!("PW")}
           )
 
-    Requires the optional deps `{:grpc, "~> 1.1"}` and `{:protobuf, "~> 0.17.1"}`. The endpoint host
-    and port come from `Conn.base_url`; credentials from `Conn.auth` (`{user, pass}` only — a bearer
-    conn is rejected at construction, as with Bolt). Admin RPCs (Ping) authenticate by the request
-    `credentials` field; data RPCs by `x-arcade-user`/`-password`/`-database` metadata.
+    Requires the optional dependency `{:protobuf, "~> 0.17.1"}`. The endpoint
+    comes from `Arcadic.Conn`. Use username and password authentication.
+    Admin RPCs authenticate with credentials in the request, and data RPCs
+    also send ArcadeDB's authentication metadata.
 
-    ## Timeouts
+    ## Deadlines
 
-    The per-call or connection-level `:timeout` sets the RPC deadline.
-    See [Connections and transports](connections.html#timeouts) for defaults.
-    The channel opener retries once on `:unavailable` and returns
-    deterministic failures, such as a rejected TLS certificate, immediately.
+    The per-call or connection-level `:timeout` sets a monotonic RPC deadline.
+    Unary calls default to ten seconds. Streams default to an unbounded
+    deadline. The client retries a transient connection failure once before
+    sending a request.
 
-    ## Streaming laziness
+    ## Cursors, ingest, and pooling
 
-    `query_stream/3` connects and opens the server cursor on the FIRST enumeration pull: an
-    abandoned (never-enumerated) stream leaks neither a channel nor a server cursor, connect
-    errors surface as a raise at enumeration (the same shape as HTTP's mid-stream page
-    errors), and an early halt cancels the in-flight server stream on a pooled channel
-    (RST_STREAM) so a half-consumed cursor does not keep draining server-side.
+    A cursor opens a connection on its first pull and reads one HTTP/2 receive
+    at a time. An early halt cancels the RPC and closes the connection. Connect
+    failures raise at enumeration. A failure after dispatch yields an error
+    element. Client-streamed ingest also uses a dedicated connection and
+    writes within both HTTP/2 send windows.
 
-    ## Connection pooling
-
-    By default each call opens a fresh channel. For channel reuse, add the caller-supervised
-    `{Arcadic.Transport.Grpc.ChannelPool, []}` to your supervision tree — the transport then reuses one
-    long-lived, HTTP/2-multiplexed channel per `{host, port, tls?}` endpoint across all calls (a gRPC
-    channel multiplexes concurrent streams). Absent the pool, the per-call connect is used (no behavior
-    change). Tenant-blind — the pool keys on the endpoint only.
+    Add `{Arcadic.Transport.Grpc.ChannelPool, []}` to share one multiplexed
+    connection for unary calls per endpoint and TLS trust configuration.
+    Without a pool, each unary call opens a connection.
 
     ## TLS
 
-    Enabled by a secure URL scheme (`grpcs://` / `grpc+tls://` / `https://`) or
-    `transport_options: [tls: true]`; plaintext otherwise. Because credentials travel on the wire,
-    prefer a secure scheme in production. When TLS is on it ALWAYS verifies the server certificate
-    against the OS trust store (`verify_peer` + `:public_key.cacerts_get/0`) — never `verify_none`;
-    an untrusted cert fails the handshake.
+    Use `grpcs://`, `grpc+tls://`, `https://`, or
+    `transport_options: [tls: true]` to enable TLS. Mint verifies the server
+    certificate and hostname. It uses the OS trust store unless you configure
+    `:cacertfile` or `:cacerts`.
 
-    ## Redaction & value handling
+    ## Errors and values
 
-    A gRPC `RPCError.message` can echo the offending statement or value. This transport maps every
-    failure to an atom-only `Arcadic.Error`/`Arcadic.TransportError` reason and NEVER surfaces the
-    raw wire message — the value-free contract the HTTP/Bolt transports honor. **Caveat:** the
-    underlying `:grpc` library emits `[:grpc, :client, :rpc, *]` telemetry whose metadata carries the
-    full request (bound params, AND for `batch_ingest`/ingest the whole record batch) — a consumer
-    that attaches a handler and logs that metadata would surface those values OUTSIDE arcadic's
-    redaction boundary. Values are encoded value-free: any value with no gRPC representation (an
-    integer outside int64, a non-UTF-8 binary) yields `{:error, :invalid_params | :invalid_record}`,
-    never a `Protobuf.EncodeError` that echoes it — so gRPC rejects a few large-integer values HTTP
-    accepts as JSON text. DECIMAL values decode to `Decimal` with the precision and scale
-    supplied by ArcadeDB.
+    The transport classifies terminal gRPC statuses and exception-class
+    trailers as described in `Arcadic.Error`. It discards the raw description
+    and value-bearing trailers. Arcadic telemetry reports structure only.
+    A reply lost or rejected by the client after dispatch yields
+    `:outcome_unknown`. See `Arcadic.TransportError`.
 
-    `batch_ingest` (graph vertex/edge bulk) maps to the gRPC `GraphBatchLoad` stream — the twin of
-    HTTP `POST /api/v1/batch`. See `Arcadic.Bulk` for the transaction boundary.
+    Protobuf requests, response frames, and decompressed messages are capped
+    at 16 MiB per message. Values outside the wire type, such as a non-UTF-8
+    string or an integer outside int64, are rejected before encoding. DECIMAL
+    values decode to `Decimal` with the server's precision and scale.
+
+    `batch_ingest` uses ArcadeDB's `GraphBatchLoad` RPC. See `Arcadic.Bulk` for
+    transaction boundaries and partial progress.
     """
     @behaviour Arcadic.Transport
 
@@ -144,8 +134,7 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
     defp valid_query_limit(_limit), do: {:error, %Error{reason: :invalid_params}}
 
     # The caller's timeout reaches EVERY stub call: `opts[:timeout]` (per-call) or `conn.timeout`
-    # (conn default). Unset, the grpc library's own defaults apply (unary 10s, streaming
-    # :infinity) — documented in the moduledoc; the transport no longer silently drops the knob.
+    # (conn default). Unset, the client uses the default for the RPC type.
     defp rpcopts(%Conn{} = conn, opts) do
       timeout = Keyword.get(opts, :timeout) || conn.timeout
       maybe_timeout([metadata: metadata(conn)], timeout)

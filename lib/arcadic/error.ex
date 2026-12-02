@@ -243,6 +243,9 @@ defmodule Arcadic.Error do
       when reason in [:use_explain, :not_supported, :unexpected_response] and is_binary(msg),
       do: msg
 
+  def message(%__MODULE__{reason: reason, http_status: nil, exception: nil}),
+    do: "ArcadeDB error (#{inspect(reason)})"
+
   def message(%__MODULE__{reason: reason, http_status: status, exception: exception}) do
     "ArcadeDB error (#{inspect(reason)}, HTTP #{status}): #{exception || "unknown"}"
   end

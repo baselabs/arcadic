@@ -13,6 +13,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking
+
+- The native Mint gRPC client requires only the optional `protobuf` dependency.
+  Generated gRPC services and stubs and the `grpc` library's telemetry are
+  removed. The pool shares unary connections, while cursors and streamed
+  ingest use dedicated connections.
+- gRPC requires terminal status trailers and caps messages at 16 MiB before
+  and after decompression. An unconfirmed result after dispatch is
+  `:outcome_unknown`. Reconcile the affected state before retrying.
+- HTTP and gRPC return `:already_exists` for taken names. HTTP matches known
+  exception class names exactly.
+
+See [Upgrade the gRPC transport](documentation/how-to/upgrade-grpc.md).
+
+### Fixed
+
+- Report confirmed gRPC unique-index violations as `:duplicate_key` on
+  statements and transaction commit. Keep response descriptions and
+  value-bearing trailers out of errors.
+- Preserve server-reported gRPC graph batch progress and stop retrying when
+  the server reports a partial commit.
+
 ## [3.1.0] - 2026-12-02
 
 ### Added

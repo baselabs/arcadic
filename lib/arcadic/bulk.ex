@@ -28,7 +28,7 @@ defmodule Arcadic.Bulk do
   session-scoped connections with `:transaction_unsupported`. Use statements
   on the session connection for writes that must share its transaction.
 
-  HTTP batch errors expose server-reported counts and the partial-commit flag
+  HTTP and gRPC batch errors expose server-reported counts and the partial-commit flag
   in the `batch_progress` field of `Arcadic.Error` when ArcadeDB supplies them. Reconcile
   against the database before retrying a failed or interrupted batch.
 

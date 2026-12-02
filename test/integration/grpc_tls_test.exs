@@ -2,9 +2,7 @@
 #
 # SPDX-License-Identifier: MIT
 
-# The gRPC transport exists only on a host whose Elixir runs the grpc dependency chain;
-# the condition is the one lib/arcadic/transport/grpc.ex compiles under.
-if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
+if Code.ensure_loaded?(Protobuf) do
   defmodule Arcadic.Integration.GrpcTlsTest do
     @moduledoc """
     Live fail-closed proofs for `grpcs://` (the gRPC transport's TLS path) against a TLS-enabled

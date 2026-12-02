@@ -17,6 +17,7 @@
       "documentation/how-to/search-text-and-vectors.md",
       "documentation/how-to/stream-results.md",
       "documentation/how-to/upgrade-bolt.md",
+      "documentation/how-to/upgrade-grpc.md",
       "documentation/how-to/verify-release.md",
       "documentation/topics/client/compatibility.md",
       "documentation/topics/client/connections.md",
@@ -71,8 +72,12 @@
       "lib/arcadic/transport/bolt/types.ex",
       "lib/arcadic/transport/grpc.ex",
       "lib/arcadic/transport/grpc/channel_pool.ex",
+      "lib/arcadic/transport/grpc/client.ex",
+      "lib/arcadic/transport/grpc/connection.ex",
       "lib/arcadic/transport/grpc/proto/arcadedb_server.pb.ex",
       "lib/arcadic/transport/grpc/proto/arcadedb_server.pb.ex.license",
+      "lib/arcadic/transport/grpc/response.ex",
+      "lib/arcadic/transport/grpc/stream.ex",
       "lib/arcadic/transport/http.ex",
       "lib/arcadic/transport_error.ex",
       "lib/arcadic/trigger.ex",
@@ -91,12 +96,6 @@
         "app": "decimal",
         "optional": false,
         "requirement": "~> 3.1 and >= 3.1.2",
-        "repository": "hexpm"
-      },
-      "grpc": {
-        "app": "grpc",
-        "optional": true,
-        "requirement": "~> 1.1",
         "repository": "hexpm"
       },
       "jason": {

@@ -22,6 +22,12 @@ if Code.ensure_loaded?(Protobuf) do
       :exit, _ -> :ok
     end
 
+    def adopt(pid, owner) do
+      GenServer.call(pid, {:adopt, owner}, 1000)
+    catch
+      :exit, _ -> {:error, %TransportError{reason: :unavailable}}
+    end
+
     def request(pid, rpc, metadata, frame, deadline) do
       GenServer.call(pid, {:request, rpc, metadata, frame, deadline}, :infinity)
     catch
@@ -39,6 +45,11 @@ if Code.ensure_loaded?(Protobuf) do
     end
 
     @impl true
+    def handle_call({:adopt, owner}, _from, state) do
+      Process.demonitor(state.owner, [:flush])
+      {:reply, :ok, %{state | owner: Process.monitor(owner)}}
+    end
+
     def handle_call({:request, {path, decoder}, metadata, frame, deadline}, from, state) do
       case Client.open(state.socket, path, metadata, deadline) do
         {:ok, socket, ref} ->
@@ -92,7 +103,8 @@ if Code.ensure_loaded?(Protobuf) do
         {:ok, socket, events} ->
           state = Enum.reduce(events, %{state | socket: socket}, &consume/2)
 
-          if HTTP2.open?(socket, :read) do
+          if HTTP2.open?(state.socket, :read) and
+               (HTTP2.open?(state.socket, :write) or map_size(state.requests) > 0) do
             {:noreply,
              Enum.reduce(state.requests, state, fn {ref, req}, acc -> pump(acc, ref, req) end)}
           else
