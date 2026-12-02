@@ -23,9 +23,9 @@ defmodule Arcadic.Transaction do
   # silently mean "no retry" (a transaction that should survive a conflict would not).
   @transaction_opts [:isolation, :retry]
 
-  # A RAISED Arcadic.Error is pre-commit (closure raised → tx rolled back → nothing applied): retry
-  # the fuller set incl. :timeout. A RETURNED {:error, %Error{}} is a begin/commit-phase failure
-  # where a commit-phase :timeout is post-commit-ambiguous → the commit set excludes it.
+  # A raised Arcadic.Error predates the final commit and allows the fuller retry set, subject to
+  # the partial-commit signal. A returned {:error, %Error{}} can be a final commit failure, where
+  # a timeout is ambiguous and unsafe to retry.
   @retriable_precommit [:concurrent_modification, :not_leader, :timeout]
   @retriable_commit [:concurrent_modification, :not_leader]
 
@@ -77,19 +77,20 @@ defmodule Arcadic.Transaction do
 
   # Managed retry. Each attempt runs inside ONE try/rescue (attempt_once/3) that returns a TAG; the
   # loop recurses OUTSIDE the try so a raise from a later attempt is never caught by an earlier
-  # frame's rescue. A RAISED Arcadic.Error is pre-commit (the closure raised → tx rolled back →
-  # nothing applied) and retries the fuller set incl. :timeout; a RETURNED {:error, %Error{}} is a
-  # begin/commit-phase failure where a commit-phase :timeout is post-commit-ambiguous → the commit
-  # set excludes it. On exhaustion the captured `on_exhaust` closure re-raises (raised path,
-  # preserving today's reraise) or returns (returned path). A non-retriable raise propagates
-  # immediately from attempt_once. The only retriable transport verdict is :not_sent.
+  # frame's rescue. If replay is unsafe or attempts are exhausted, the captured `on_exhaust`
+  # closure preserves the original raise or return. A non-retriable raise propagates immediately.
+  # The response reader can run in another process, so it records the verdict in a shared cell
+  # scoped to this attempt.
   defp run_with_retry(conn, fun, opts, retry, attempt) do
+    progress = :atomics.new(1, [])
+    conn = %{conn | transaction_progress: progress}
+
     case attempt_once(conn, fun, opts) do
       {:done, result} ->
         result
 
       {:retriable, reason, on_exhaust} ->
-        if attempt < retry.max_attempts do
+        if attempt < retry.max_attempts and :atomics.get(progress, 1) == 0 do
           backoff(retry, attempt)
           emit_retry(attempt, reason)
           run_with_retry(conn, fun, opts, retry, attempt + 1)
@@ -126,6 +127,22 @@ defmodule Arcadic.Transaction do
         do: {:retriable, :not_sent, fn -> reraise(e, st) end},
         else: reraise(e, st)
   end
+
+  @doc false
+  def observe_partial_commit(nil, _headers), do: :ok
+
+  def observe_partial_commit(progress, %{"arcadedb-session-partial-commit" => values})
+      when is_list(values) do
+    if "true" in values, do: :atomics.put(progress, 1, 1), else: :ok
+  end
+
+  def observe_partial_commit(progress, headers) when is_list(headers) do
+    if {"arcadedb-session-partial-commit", "true"} in headers,
+      do: :atomics.put(progress, 1, 1),
+      else: :ok
+  end
+
+  def observe_partial_commit(_progress, _headers), do: :ok
 
   defp emit_retry(attempt, reason),
     do: Telemetry.event([:arcadic, :transaction, :retry], %{attempt: attempt}, %{reason: reason})

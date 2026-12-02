@@ -810,6 +810,58 @@ if Code.ensure_loaded?(Protobuf) do
                Arcadic.query(c, "SELECT count(*) AS n FROM TxConflict", %{}, language: "sql")
     end
 
+    for {transport, suffix} <- [grpc: "Grpc", http: "Http"] do
+      test "a successful #{transport} batch boundary prevents replay after a commit conflict",
+           context do
+        conn = Map.fetch!(context, unquote(transport))
+        batch = "PartialBatch" <> unquote(suffix)
+        conflict = "PartialConflict" <> unquote(suffix)
+
+        for type <- [batch, conflict] do
+          sql_command!(conn, "CREATE DOCUMENT TYPE #{type}")
+          sql_command!(conn, "INSERT INTO #{type} SET n = 0")
+        end
+
+        for _ <- 1..2, do: sql_command!(conn, "INSERT INTO #{batch} SET n = 0")
+
+        assert {:error, %Error{reason: :concurrent_modification}} =
+                 conflict_after_command(conn, conflict, fn tx ->
+                   sql_command!(tx, "UPDATE #{batch} SET n = n + 1 BATCH 2")
+                   assert [%{"c" => 3}] = sql_query!(tx, "SELECT count(*) AS c FROM #{batch}")
+                 end)
+
+        assert_received :partial_commit_attempt
+        refute_received :partial_commit_attempt
+
+        assert [%{"n" => 0}, %{"n" => 1}, %{"n" => 1}] =
+                 sql_query!(conn, "SELECT n FROM #{batch} ORDER BY n")
+
+        # The same connection can retry a later conflict if that attempt published nothing.
+        sql_command!(conn, "INSERT INTO #{conflict} SET n = 0")
+        assert {:ok, :done} = conflict_after_command(conn, conflict, fn _tx -> :ok end)
+        assert_received :partial_commit_attempt
+        assert_received :partial_commit_attempt
+        refute_received :partial_commit_attempt
+      end
+    end
+
+    defp conflict_after_command(conn, type, fun) do
+      Arcadic.transaction(
+        conn,
+        fn tx ->
+          send(self(), :partial_commit_attempt)
+          fun.(tx)
+          sql_command!(tx, "UPDATE #{type} SET n = 1")
+          sql_command!(conn, "DELETE FROM #{type} WHERE n = 0")
+          :done
+        end,
+        retry: [max_attempts: 2, base_backoff_ms: 1]
+      )
+    end
+
+    defp sql_command!(conn, statement),
+      do: Arcadic.command!(conn, statement, %{}, language: "sql")
+
     test "transaction/3 rollback discards the write", %{grpc: c} do
       :ok = create_type!(c, "TxRoll")
       marker = "roll_#{System.unique_integer([:positive])}"

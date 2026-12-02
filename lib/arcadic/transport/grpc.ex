@@ -140,7 +140,11 @@ if Code.ensure_loaded?(Protobuf) do
     # (conn default). Unset, the client uses the default for the RPC type.
     defp rpcopts(%Conn{} = conn, opts) do
       timeout = Keyword.get(opts, :timeout) || conn.timeout
-      maybe_timeout([metadata: metadata(conn)], timeout)
+
+      maybe_timeout(
+        [metadata: metadata(conn), transaction_progress: conn.transaction_progress],
+        timeout
+      )
     end
 
     defp maybe_timeout(opts, nil), do: opts

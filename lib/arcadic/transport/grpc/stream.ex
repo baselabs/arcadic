@@ -23,7 +23,7 @@ if Code.ensure_loaded?(Protobuf) do
            {:ok, endpoint} <- Client.endpoint(conn),
            {:ok, pid} <- Connection.start(endpoint, deadline, self(), :dedicated) do
         try do
-          Connection.request(pid, rpc, opts[:metadata], frame, deadline, rest)
+          Connection.request(pid, rpc, opts, frame, deadline, rest)
         after
           Connection.close(pid)
         end
@@ -36,14 +36,7 @@ if Code.ensure_loaded?(Protobuf) do
       with {:ok, frame} <- Response.frame(request),
            {:ok, endpoint} <- Client.endpoint(conn),
            {:ok, pid} <- Connection.start(endpoint, deadline, self(), :dedicated) do
-        case Connection.cursor(
-               pid,
-               rpc,
-               opts[:metadata],
-               frame,
-               deadline,
-               opts[:max_buffer_bytes]
-             ) do
+        case Connection.cursor(pid, rpc, opts, frame, deadline) do
           :ok ->
             {pid, :open}
 

@@ -48,6 +48,8 @@ See [Upgrade the gRPC transport](documentation/how-to/upgrade-grpc.md).
   value-bearing trailers out of errors.
 - Preserve server-reported gRPC graph batch progress and stop retrying when
   the server reports a partial commit.
+- Suppress managed transaction replay when an earlier successful HTTP or gRPC
+  request reports a partial commit.
 
 ## [3.1.0] - 2026-12-02
 

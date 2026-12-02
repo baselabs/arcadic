@@ -22,7 +22,7 @@ defmodule Arcadic.Transport.HTTP do
   ArcadeDB handles statement retries through the `:retries` option.
   """
 
-  alias Arcadic.{Conn, Error, Result, Telemetry, Transport, TransportError}
+  alias Arcadic.{Conn, Error, Result, Telemetry, Transaction, Transport, TransportError}
   alias Arcadic.Migrator.Lease
   alias Req.{Request, Response}
 
@@ -587,10 +587,18 @@ defmodule Arcadic.Transport.HTTP do
       request_timeout: opts[:request_timeout] || conn.request_timeout
     ]
 
+    progress = conn.transaction_progress
+
     (extra_opts ++ req_opts)
     |> Enum.reject(fn {_k, v} -> is_nil(v) end)
     |> Req.new()
-    |> Request.prepend_response_steps(reject_redirect: &reject_redirect/1)
+    |> Request.prepend_response_steps(
+      partial_commit: fn {request, response} ->
+        Transaction.observe_partial_commit(progress, response.headers)
+        {request, response}
+      end,
+      reject_redirect: &reject_redirect/1
+    )
     |> Req.request()
   end
 

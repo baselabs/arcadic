@@ -7,7 +7,7 @@ if Code.ensure_loaded?(Protobuf) do
     @moduledoc false
     @behaviour :gen_server
 
-    alias Arcadic.{Error, TransportError}
+    alias Arcadic.{Error, Transaction, TransportError}
     alias Arcadic.Transport.Grpc.{Client, Response}
     alias Mint.HTTP2
 
@@ -37,14 +37,16 @@ if Code.ensure_loaded?(Protobuf) do
       :exit, _ -> false
     end
 
-    def request(pid, {_path, decoder} = rpc, metadata, frame, deadline, more \\ []) do
+    def request(pid, {_path, decoder} = rpc, opts, frame, deadline, more \\ []) do
       with {:ok, payload} <-
-             call(pid, {:open, rpc, metadata, frame, deadline, more, :raw}, deadline),
+             call(pid, {:open, rpc, opts, frame, deadline, more, :raw}, deadline),
            do: Response.decode_reply(decoder, payload)
     end
 
-    def cursor(pid, rpc, metadata, frame, deadline, limit),
-      do: call(pid, {:open, rpc, metadata, frame, deadline, [], {:cursor, limit}}, deadline)
+    def cursor(pid, rpc, opts, frame, deadline) do
+      arity = {:cursor, Keyword.fetch!(opts, :max_buffer_bytes)}
+      call(pid, {:open, rpc, opts, frame, deadline, [], arity}, deadline)
+    end
 
     def pull(pid) do
       GenServer.call(pid, :pull, :infinity)
@@ -89,10 +91,11 @@ if Code.ensure_loaded?(Protobuf) do
 
     def handle_call(:pull, from, state), do: {:noreply, deliver_cursor(%{state | waiter: from})}
 
-    def handle_call({:open, {path, decoder}, metadata, frame, deadline, more, arity}, from, state) do
-      case Client.open(state.socket, path, metadata, deadline) do
+    def handle_call({:open, {path, decoder}, opts, frame, deadline, more, arity}, from, state) do
+      case Client.open(state.socket, path, opts[:metadata], deadline) do
         {:ok, socket, ref} ->
           request = new_request(from, frame, more, deadline, ref, decoder, arity)
+          request = Map.put(request, :transaction_progress, opts[:transaction_progress])
           state = put_in(state.requests[ref], request)
           state = arm_pump(%{state | socket: socket}, ref)
 
@@ -276,6 +279,7 @@ if Code.ensure_loaded?(Protobuf) do
     end
 
     defp consume({:status, ref, status}, state), do: consume(state, ref, {:status, status})
+
     defp consume({:headers, ref, headers}, state), do: consume(state, ref, {:headers, headers})
     defp consume({:data, ref, chunk}, state), do: consume(state, ref, {:data, chunk})
     defp consume({:done, ref}, state), do: consume(state, ref, :done)
@@ -292,11 +296,18 @@ if Code.ensure_loaded?(Protobuf) do
           state
 
         {:ok, request} ->
+          observe_progress(request.transaction_progress, event)
+
           if Client.remaining(request.deadline) == 0,
             do: cancel_request(state, ref, {:error, @unknown}),
             else: consume_response(state, ref, request.response, event)
       end
     end
+
+    defp observe_progress(progress, {:headers, headers}),
+      do: Transaction.observe_partial_commit(progress, headers)
+
+    defp observe_progress(_progress, _event), do: :ok
 
     defp consume_response(state, ref, response, event) do
       case Response.consume(response, event) do

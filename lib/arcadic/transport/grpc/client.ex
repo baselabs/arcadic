@@ -49,7 +49,7 @@ if Code.ensure_loaded?(Protobuf) do
       with {:ok, endpoint} <- endpoint(conn),
            {:ok, frame} <- Response.frame(request) do
         request = fn pid ->
-          Connection.request(pid, Map.fetch!(@rpc, operation), opts[:metadata], frame, deadline)
+          Connection.request(pid, Map.fetch!(@rpc, operation), opts, frame, deadline)
         end
 
         run_unary(Process.whereis(ChannelPool), endpoint, deadline, request)

@@ -43,6 +43,11 @@ leader rejection, or pre-commit timeout can run the callback again.
   )
 ```
 
+A successful HTTP or gRPC statement can report a partial commit, for example
+after an explicit SQL batch boundary. Arcadic records that result for the
+current transaction attempt and suppresses managed replay if a later call
+fails.
+
 A transport failure during commit can leave the result unknown. Reconcile
 before replaying. For HTTP autocommit writes, `retries: count` asks ArcadeDB to
 retry the statement on a conflict. Session conflicts surface at commit.

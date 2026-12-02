@@ -22,6 +22,7 @@ defmodule Arcadic.Conn do
           database: String.t(),
           auth: {String.t(), String.t()} | {:bearer, String.t()},
           session_id: String.t() | nil,
+          transaction_progress: :atomics.atomics_ref() | nil,
           migration_lease: :ets.tid() | nil,
           transport: module(),
           transport_options: keyword(),
@@ -38,6 +39,7 @@ defmodule Arcadic.Conn do
     :database,
     :auth,
     :session_id,
+    :transaction_progress,
     :migration_lease,
     :timeout,
     :request_timeout,
@@ -147,7 +149,7 @@ defmodule Arcadic.Conn do
 
   def with_database(%__MODULE__{} = conn, database) when is_binary(database) do
     validate_identifier!(database)
-    %{conn | database: database, session_id: nil}
+    %{conn | database: database, session_id: nil, transaction_progress: nil}
   end
 
   def with_bearer(conn, _) when not is_struct(conn, __MODULE__),
@@ -162,7 +164,7 @@ defmodule Arcadic.Conn do
     do: raise(ArgumentError, "bearer auth requires the HTTP transport")
 
   def with_bearer(%__MODULE__{} = conn, token) when is_binary(token),
-    do: %{conn | auth: {:bearer, token}, session_id: nil}
+    do: %{conn | auth: {:bearer, token}, session_id: nil, transaction_progress: nil}
 
   # A non-binary token would otherwise FunctionClauseError, echoing the token in the blame (Rule 3).
   def with_bearer(%__MODULE__{}, _token),
@@ -179,7 +181,7 @@ defmodule Arcadic.Conn do
 
   def with_consistency(%__MODULE__{} = conn, level) do
     validate_consistency!(level, conn.transport)
-    %{conn | consistency: level, session_id: nil}
+    %{conn | consistency: level, session_id: nil, transaction_progress: nil}
   end
 
   defp validate_identifier!(database) do
