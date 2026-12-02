@@ -11,6 +11,10 @@ defmodule Arcadic.TransportError do
   Bolt may also report `:bolt_protocol_error`, `:transaction_error`,
   `:cursor_open`, or `:cursor_already_open`. A server-reported failure
   uses `Arcadic.Error`.
+
+  gRPC reports `:outcome_unknown` when a request may have reached the server
+  and its reply is lost, oversized, or otherwise invalid. The operation may
+  have taken effect. Reconcile its state before repeating it.
   """
 
   defexception [:reason]

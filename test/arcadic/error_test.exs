@@ -33,6 +33,20 @@ defmodule Arcadic.ErrorTest do
       end
     end
 
+    test "classifies a taken schema name by exact exception class" do
+      for class <- ["AlreadyExistsException", "TypeAlreadyExistsException"] do
+        body = %{"exception" => "com.arcadedb.exception." <> class}
+        assert %Error{reason: :already_exists} = Error.from_response(409, body)
+      end
+
+      for class <- [
+            "com.example.DuplicatedKeyException",
+            "com.arcadedb.exception.NotDuplicatedKeyException"
+          ] do
+        assert %Error{reason: :server_error} = Error.from_response(409, %{"exception" => class})
+      end
+    end
+
     test "maps the begin-400 body to :invalid_begin_body" do
       body = %{"error" => "Missing parameter 'isolationLevel'"}
       assert %Error{reason: :invalid_begin_body} = Error.from_response(400, body)
@@ -83,6 +97,47 @@ defmodule Arcadic.ErrorTest do
       assert err.exception == "com.arcadedb.exception.CommandParsingException"
       assert err.message == "boom"
       assert err.detail == "at line 1"
+    end
+  end
+
+  describe "from_grpc_status/3" do
+    @class "arcadedb-exception-class"
+    @duplicate "com.arcadedb.exception.DuplicatedKeyException"
+
+    test "only an exact, unambiguous duplicate-key class on status 6 confirms uniqueness" do
+      trailer = {@class, @duplicate}
+
+      assert %Error{reason: :duplicate_key, exception: nil, message: nil, detail: nil} =
+               Error.from_grpc_status(6, [trailer, {"grpc-message", "key-value"}], nil)
+
+      for trailers <- [
+            [],
+            [trailer, trailer],
+            [trailer, {@class, "com.arcadedb.exception.SchemaException"}],
+            [trailer, {"arcadedb-already-exists-kind", "TYPE"}],
+            [trailer, {"arcadedb-name-taken", "DatabaseAlreadyExistsException"}],
+            [{@class, "com.example.DuplicatedKeyException"}]
+          ] do
+        assert %Error{reason: :already_exists} = Error.from_grpc_status(6, trailers, nil)
+      end
+
+      assert %Error{reason: :server_error} = Error.from_grpc_status(13, [trailer], nil)
+      assert %Error{reason: :grpc_rejected} = Error.from_grpc_status(13, [], nil)
+    end
+
+    test "partial commit takes precedence over a retryable class" do
+      trailers = [{@class, "com.arcadedb.exception.ConcurrentModificationException"}]
+
+      assert %Error{reason: :concurrent_modification} =
+               Error.from_grpc_status(10, trailers, nil)
+
+      assert %Error{reason: :partial_commit} =
+               Error.from_grpc_status(10, [{"arcadedb-session-partial-commit", "true"} | trailers], nil)
+
+      progress = %{partial_commit: true, vertices_created: 1, edges_created: 0}
+
+      assert %Error{reason: :partial_commit, batch_progress: ^progress} =
+               Error.from_grpc_status(10, trailers, progress)
     end
   end
 

@@ -12,8 +12,7 @@ defmodule Arcadic.Error do
 
   ## `reason` taxonomy
 
-  Server-derived (mapped from the HTTP status and/or the ArcadeDB `exception` FQN
-  in `from_response/2`):
+  Server-derived (mapped from the HTTP response or gRPC status and trailers):
 
   - `:not_idempotent` — a write reached the read-only `/query` endpoint
     (`QueryNotIdempotentException`).
@@ -28,7 +27,10 @@ defmodule Arcadic.Error do
     a Bolt commit failure).
   - `:concurrent_modification` — an optimistic-concurrency conflict
     (`ConcurrentModificationException`/`NeedRetryException`).
-  - `:duplicate_key` — a unique-index violation (`DuplicatedKeyException`).
+  - `:duplicate_key` — a confirmed unique-index violation (`DuplicatedKeyException`).
+  - `:already_exists` — a taken name or an unclassified gRPC conflict.
+  - `:partial_commit` — the server reports that part of a gRPC write committed.
+  - `:grpc_rejected` — a terminal gRPC status without a classified server exception.
   - `:timeout` — the server reported a timeout (`TimeoutException`).
   - `:not_leader` — the target node is not the cluster leader and could not forward
     the write (`ServerIsNotTheLeaderException`, HTTP 400). A managed-retry
@@ -95,7 +97,7 @@ defmodule Arcadic.Error do
   defexception [:reason, :http_status, :exception, :message, :detail, :batch_progress]
 
   @typedoc """
-  HTTP batch progress reported on failure. Counts are upper bounds on durable
+  Graph batch progress reported on failure. Counts are upper bounds on durable
   writes, since ArcadeDB can buffer records before committing them.
   """
   @type batch_progress :: %{
@@ -113,27 +115,79 @@ defmodule Arcadic.Error do
           batch_progress: batch_progress() | nil
         }
 
-  # ArcadeDB exception-class substring → typed reason, in precedence order.
-  @exception_reasons [
-    {"QueryNotIdempotentException", :not_idempotent},
-    {"ParsingException", :parse_error},
-    {"ParseException", :parse_error},
-    {"SecurityException", :unauthorized},
-    # <=26.9 answers 500 DatabaseOperationException; the 26.10 line answers 404
-    # DatabaseNotAvailableException (live-probed on 26.10.2); the 26.11 line
-    # renamed the class to DatabaseNotFoundException (live-probed on
-    # 26.11.1-SNAPSHOT, 2026-11-01) — all three mean the target database does
-    # not exist.
-    {"DatabaseOperationException", :database_not_found},
-    {"DatabaseNotAvailableException", :database_not_found},
-    {"DatabaseNotFoundException", :database_not_found},
-    {"TransactionException", :transaction_error},
-    {"ConcurrentModificationException", :concurrent_modification},
-    {"NeedRetryException", :concurrent_modification},
-    {"DuplicatedKeyException", :duplicate_key},
-    {"TimeoutException", :timeout},
-    {"ServerIsNotTheLeaderException", :not_leader}
-  ]
+  @duplicate_class "com.arcadedb.exception.DuplicatedKeyException"
+
+  @exception_reasons %{
+    "com.arcadedb.exception.QueryNotIdempotentException" => :not_idempotent,
+    "com.arcadedb.exception.CommandParsingException" => :parse_error,
+    "com.arcadedb.exception.ParsingException" => :parse_error,
+    "com.arcadedb.query.sql.parser.ParseException" => :parse_error,
+    "com.arcadedb.graphql.parser.ParseException" => :parse_error,
+    "com.arcadedb.index.fulltext.FullTextQueryParseException" => :parse_error,
+    "java.lang.SecurityException" => :unauthorized,
+    "com.arcadedb.server.security.ServerSecurityException" => :unauthorized,
+    "com.arcadedb.exception.DatabaseOperationException" => :database_not_found,
+    "com.arcadedb.exception.DatabaseNotAvailableException" => :database_not_found,
+    "com.arcadedb.exception.DatabaseNotFoundException" => :database_not_found,
+    "com.arcadedb.exception.TransactionException" => :transaction_error,
+    "com.arcadedb.exception.ConcurrentModificationException" => :concurrent_modification,
+    "com.arcadedb.exception.NeedRetryException" => :concurrent_modification,
+    "com.arcadedb.exception.LockTimeoutException" => :concurrent_modification,
+    @duplicate_class => :duplicate_key,
+    "com.arcadedb.exception.AlreadyExistsException" => :already_exists,
+    "com.arcadedb.exception.TypeAlreadyExistsException" => :already_exists,
+    "com.arcadedb.server.DatabaseAlreadyExistsException" => :already_exists,
+    "com.arcadedb.server.security.UserAlreadyExistsException" => :already_exists,
+    "com.arcadedb.exception.TimeoutException" => :timeout,
+    "com.arcadedb.network.binary.ServerIsNotTheLeaderException" => :not_leader
+  }
+
+  @doc false
+  @spec from_grpc_status(1..16, [{String.t(), String.t()}], batch_progress() | nil) :: t()
+  def from_grpc_status(status, trailers, progress) do
+    classes = for {"arcadedb-exception-class", class} <- trailers, do: class
+
+    reason =
+      if match?(%{partial_commit: true}, progress) or
+           {"arcadedb-session-partial-commit", "true"} in trailers do
+        :partial_commit
+      else
+        grpc_reason(status, classes, trailers)
+      end
+
+    %__MODULE__{reason: reason, batch_progress: progress}
+  end
+
+  defp grpc_reason(6, [@duplicate_class], trailers) do
+    if Enum.any?(trailers, fn {key, _value} ->
+         key in ["arcadedb-already-exists-kind", "arcadedb-name-taken"]
+       end),
+       do: :already_exists,
+       else: Map.fetch!(@exception_reasons, @duplicate_class)
+  end
+
+  defp grpc_reason(6, _classes, _trailers), do: :already_exists
+  defp grpc_reason(16, _classes, _trailers), do: :unauthorized
+  defp grpc_reason(7, _classes, _trailers), do: :forbidden
+
+  defp grpc_reason(status, [class], _trailers) do
+    case Map.get(@exception_reasons, class) do
+      :duplicate_key -> grpc_status_reason(status, :server_error)
+      :concurrent_modification when status != 10 -> grpc_status_reason(status, :server_error)
+      nil -> grpc_status_reason(status, :server_error)
+      reason -> reason
+    end
+  end
+
+  defp grpc_reason(status, _classes, _trailers),
+    do: grpc_status_reason(status, :grpc_rejected)
+
+  defp grpc_status_reason(3, _fallback), do: :invalid_statement
+  defp grpc_status_reason(5, _fallback), do: :not_found
+  defp grpc_status_reason(8, _fallback), do: :resource_exhausted
+  defp grpc_status_reason(9, _fallback), do: :failed_precondition
+  defp grpc_status_reason(10, _fallback), do: :aborted
+  defp grpc_status_reason(_status, fallback), do: fallback
 
   @doc "Build an `Arcadic.Error` from an HTTP status and a decoded ArcadeDB error body."
   @spec from_response(pos_integer(), map()) :: t()
@@ -173,13 +227,8 @@ defmodule Arcadic.Error do
 
   defp reason_for(403, _body), do: :unauthorized
 
-  defp reason_for(_status, %{"exception" => fqn}) when is_binary(fqn) do
-    # First-match wins — order encodes precedence (was a top-to-bottom `cond`).
-    case Enum.find(@exception_reasons, fn {substr, _reason} -> fqn =~ substr end) do
-      {_substr, reason} -> reason
-      nil -> :server_error
-    end
-  end
+  defp reason_for(_status, %{"exception" => fqn}) when is_binary(fqn),
+    do: Map.get(@exception_reasons, fqn, :server_error)
 
   defp reason_for(_status, _body), do: :server_error
 
