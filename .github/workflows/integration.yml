@@ -28,8 +28,9 @@ jobs:
   lanes:
     name: lanes
     runs-on: ubuntu-24.04
-    # 2x (147 s, run 46868573693, + 220 s ArcadeDB image pull, ash_arcadic run 46859177795)
-    timeout-minutes: 13 # 367 s with a slow image pull
+    # 2x (slowest green 175 s of 20, run 46870122435, + 102 s cold dependency build, warmer
+    # run 44703750604, + 220 s ArcadeDB image pull, ash_arcadic run 46859177795) = 994 s
+    timeout-minutes: 17
     env:
       PW: probe-test-pw
       ARCADEDB_IMAGE: ${{ inputs.image }}
@@ -109,21 +110,21 @@ jobs:
           python3 -c 'import json,sys; print("ArcadeDB", json.load(sys.stdin).get("version"))' <<< "$server"
 
       - name: HTTP-family suites (integration, ws, ts, reliability)
-        run: mix test --warnings-as-errors --only integration
+        run: mix test --warnings-as-errors --trace --only integration
         env:
           ARCADIC_TEST_URL: http://localhost:2480
           ARCADIC_TEST_PASSWORD: ${{ env.PW }}
-      - run: mix test --warnings-as-errors --only integration_ws
+      - run: mix test --warnings-as-errors --trace --only integration_ws
         env:
           ARCADIC_TEST_URL: http://localhost:2480
           ARCADIC_TEST_PASSWORD: ${{ env.PW }}
-      - run: mix test --warnings-as-errors --only integration_ts
+      - run: mix test --warnings-as-errors --trace --only integration_ts
         env:
           ARCADIC_TS_TEST_URL: http://localhost:2480
           ARCADIC_TS_TEST_PASSWORD: ${{ env.PW }}
 
       - name: Bolt suites (both env families)
-        run: mix test --warnings-as-errors --only integration_bolt
+        run: mix test --warnings-as-errors --trace --only integration_bolt
         env:
           ARCADIC_BOLT_HOST: localhost
           ARCADIC_BOLT_PORT: "7687"
@@ -135,7 +136,7 @@ jobs:
           ARCADIC_TEST_PASSWORD: ${{ env.PW }}
 
       - name: gRPC suite
-        run: mix test --warnings-as-errors --only integration_grpc
+        run: mix test --warnings-as-errors --trace --only integration_grpc
         env:
           ARCADIC_GRPC_TEST_URL: grpc://localhost:${{ env.GRPC_PORT }}
           ARCADIC_GRPC_TEST_HTTP_URL: http://localhost:2480
@@ -173,7 +174,7 @@ jobs:
           docker logs arcadic-grpc-tls && exit 1
 
       - name: gRPC TLS suite (fail-closed)
-        run: mix test --warnings-as-errors --only integration_grpc_tls
+        run: mix test --warnings-as-errors --trace --only integration_grpc_tls
         env:
           ARCADIC_GRPC_TLS_TEST_URL: grpcs://localhost:${{ env.GRPC_TLS_PORT }}
           ARCADIC_GRPC_TLS_TEST_CACERT: /tmp/arcadic-tls/ca.crt
@@ -202,7 +203,7 @@ jobs:
           docker logs arcadic-bolt-tls && exit 1
 
       - name: Bolt TLS suite (fail-closed)
-        run: mix test --warnings-as-errors --only integration_bolt_tls
+        run: mix test --warnings-as-errors --trace --only integration_bolt_tls
         env:
           ARCADIC_TEST_BOLT_TLS_HOST: localhost
           ARCADIC_TEST_BOLT_TLS_PORT: "7688"
@@ -219,7 +220,7 @@ jobs:
             [ "$(curl -s -o /dev/null -w '%{http_code}' -u "root:$PW" http://localhost:2482/api/v1/ready)" = "204" ] && break
             sleep 2
           done
-          mix test --warnings-as-errors --only integration_shutdown
+          mix test --warnings-as-errors --trace --only integration_shutdown
         env:
           ARCADIC_SHUTDOWN_TEST_URL: http://localhost:2482
           ARCADIC_SHUTDOWN_TEST_PASSWORD: ${{ env.PW }}
@@ -231,8 +232,9 @@ jobs:
   notebooks:
     name: notebooks
     runs-on: ubuntu-24.04
-    # 2x (66 s, run 46868573693, + 220 s ArcadeDB image pull, ash_arcadic run 46859177795)
-    timeout-minutes: 10 # 286 s with a slow image pull
+    # 2x (slowest green 65 s of 20, run 46072084137, + 220 s ArcadeDB image pull, ash_arcadic
+    # run 46859177795) = 570 s
+    timeout-minutes: 10
     env:
       PW: probe-test-pw
       ARCADEDB_IMAGE: ${{ inputs.image }}

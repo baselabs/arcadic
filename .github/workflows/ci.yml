@@ -48,12 +48,33 @@ jobs:
         id: versions
         run: scripts/toolchain.sh >> "$GITHUB_OUTPUT"
 
-  unit:
-    name: "unit + static (Elixir ${{ needs.toolchain.outputs.elixir }} / OTP ${{ needs.toolchain.outputs.otp }})"
+  # Every check computable from the edit, on the small runner class. Every job that builds
+  # or tests needs it, so a format or declaration error stops the run before any of them
+  # starts. quick.yml runs the same action first.
+  gate:
+    name: "gate: edit checks"
     needs: toolchain
     runs-on: ubuntu-24.04
-    # 2x 4.5 min, run 44120279901
-    timeout-minutes: 9 # 270 s, run 44120279901
+    # 2x (21 s, the same steps in run 46799934702's unit job, + 102 s cold dependency build,
+    # warmer run 44703750604) = 246 s, under the 5 min floor for runner start-up
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/gate
+        with:
+          elixir-version: ${{ needs.toolchain.outputs.elixir }}
+          otp-version: ${{ needs.toolchain.outputs.otp }}
+
+  unit:
+    name: "unit + static (Elixir ${{ needs.toolchain.outputs.elixir }} / OTP ${{ needs.toolchain.outputs.otp }})"
+    needs: [toolchain, gate]
+    runs-on: ubuntu-24.04
+    # 2x (slowest green 90 s of 20, run 46799934702, + 102 s cold dependency build and 133 s
+    # cold PLT build, warmer run 44703750604) = 650 s
+    timeout-minutes: 11
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,11 +84,6 @@ jobs:
         with:
           elixir-version: ${{ needs.toolchain.outputs.elixir }}
           otp-version: ${{ needs.toolchain.outputs.otp }}
-
-      - name: Check consumer install snippets
-        run: |
-          elixir scripts/check_install_snippets_test.exs
-          elixir scripts/check_install_snippets.exs
 
       # Restore only: cache-warmer.yml on the default branch is the one writer.
       - name: Restore deps and _build
@@ -90,28 +106,23 @@ jobs:
 
       - run: mix deps.get --check-locked
 
-      # Formatter output is Elixir-version-dependent; the default toolchain's is canonical.
-      - run: mix format --check-formatted
-
       - run: mix compile --warnings-as-errors
 
-      - run: mix credo --strict
-
-      - run: mix audit
-
-      - run: mix test --warnings-as-errors
+      # --trace prints each test as it runs; the unit suite takes seconds either way.
+      - run: mix test --warnings-as-errors --trace
 
       - run: mix dialyzer
 
   compat:
     name: "unit (Elixir ${{ matrix.elixir }} / OTP ${{ matrix.otp }})"
-    needs: toolchain
+    needs: [toolchain, gate]
     # OTP 26 (the documented floor) has no ubuntu-24.04 build; its lane runs on 22.04.
     runs-on: ${{ startsWith(matrix.otp, '26.') && 'ubuntu-22.04' || 'ubuntu-24.04' }}
-    # 2x 2.0 min, run 44152257276, raised to the 5 min floor
-    timeout-minutes: 5 # 121 s, run 44152257276
-    # A compatibility lane builds what a consumer's test suite builds on that Elixir. Dev-only
-    # tools and the dependency audit, which reads only mix.lock, run on the default toolchain.
+    # 2x (slowest green 55 s of 20, run 46799934702, + 102 s cold dependency build, warmer
+    # run 44703750604) = 314 s
+    timeout-minutes: 6
+    # A compatibility lane builds what a consumer's test suite builds on that Elixir. The edit
+    # checks, Credo and the dependency audit included, run once in the gate job.
     env:
       MIX_ENV: test
     strategy:
@@ -148,9 +159,7 @@ jobs:
 
       - run: mix compile --warnings-as-errors
 
-      - run: mix credo --strict
-
-      - run: mix test --warnings-as-errors
+      - run: mix test --warnings-as-errors --trace
 
   # The smallest host on the default toolchain: every optional dependency removed (Bolt's
   # db_connection, mint_web_socket, grpc and protobuf today), so each one's absent branch
@@ -159,11 +168,11 @@ jobs:
   # not depend on any lane's Elixir.
   without-optional:
     name: "without optional deps (Elixir ${{ needs.toolchain.outputs.elixir }} / OTP ${{ needs.toolchain.outputs.otp }})"
-    needs: toolchain
+    needs: [toolchain, gate]
     runs-on: ubuntu-24.04
-    # 18 s on a restored cache, run 44737716871, + 102 s cold dependency build, warmer run
-    # 44703750604: under 2.5 min, so the 5 min floor; measure again on its first cold green run
-    timeout-minutes: 5 # 120 s, runs 44737716871 + 44703750604
+    # 2x (slowest green 29 s of 20, run 46799934702, + 102 s cold dependency build, warmer
+    # run 44703750604) = 262 s, under the 5 min floor
+    timeout-minutes: 5
     env:
       MIX_ENV: test
     steps:
@@ -194,19 +203,22 @@ jobs:
 
       - run: mix compile --force --warnings-as-errors
 
-      - run: mix test --warnings-as-errors
+      - run: mix test --warnings-as-errors --trace
 
   integration:
     name: live integration (ArcadeDB 26.11.1)
+    needs: gate
     uses: ./.github/workflows/integration.yml
     with:
       image: arcadedata/arcadedb:26.11.1@sha256:22a049898f34f01c256b56a1ba95fb01d32e5e14755d3c4367415c8e55ae5035
 
   # Publish reuses the archives qualified here for the release commit.
   release-archives:
-    needs: toolchain
+    needs: [toolchain, gate]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15 # 35 s, run 46073943859
+    # 2x (slowest green 79 s of 20, run 46870122435, + 102 s cold dependency build, warmer
+    # run 44703750604) = 362 s
+    timeout-minutes: 7
     env:
       MIX_ENV: dev
     steps:
@@ -255,7 +267,8 @@ jobs:
   package-rebuild:
     needs: [toolchain, release-archives]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15 # 22 s, run 46073943859
+    # 2x slowest green 194 s of 17 (a cold build), run 46684419117 = 388 s
+    timeout-minutes: 7
     env:
       MIX_ENV: dev
     steps:
@@ -309,7 +322,7 @@ jobs:
 
   qualified:
     if: always()
-    needs: [toolchain, unit, compat, without-optional, integration, release-archives, package-rebuild]
+    needs: [toolchain, gate, unit, compat, without-optional, integration, release-archives, package-rebuild]
     runs-on: ubuntu-24.04
     # floor 5 min for runner start-up; slowest green 0.1 min, run 44160534612
     timeout-minutes: 5 # 7 s, run 44160534612

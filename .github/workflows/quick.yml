@@ -4,11 +4,23 @@
 
 name: Quick
 
-# Fast feedback on a work branch before it asks to land: format, compile, credo, then the tests
-# that cover the branch's changes (scripts/quick_tests.exs) against a live ArcadeDB serving
-# HTTP, Bolt and gRPC in plaintext. The TLS and shutdown suites need their own servers and run
-# in ci.yml only. This is not the landing verdict and nothing waits on it: ci.yml's `qualified`
-# job on `kci/<sha>` is the one verdict, so `kci/**` and the default branch are left out here.
+# Fast feedback on a work branch before it asks to land. It runs ci.yml's gate first (the same
+# .github/actions/gate action: install snippets, lock, format, Credo, dependency audit), then
+# compiles and runs the tests that cover the branch's changes (scripts/quick_tests.exs)
+# against a live ArcadeDB serving HTTP, Bolt and gRPC in plaintext. This is not the landing
+# verdict and nothing waits on it: ci.yml's `qualified` job on `kci/<sha>` is the one verdict,
+# so `kci/**` and the default branch are left out here.
+#
+# CI-only, each with its reason:
+# - Dialyzer: needs the PLT, minutes when cold; ci.yml's unit job.
+# - Compatibility lanes and the build without optional dependencies: other toolchains and
+#   dependency trees; ci.yml's compat and without-optional jobs.
+# - TLS (gRPC, Bolt) and shutdown suites: each needs its own server configuration;
+#   integration.yml's lanes job.
+# - Notebooks: run the built Hex package's Livebooks; integration.yml's notebooks job.
+# - Package and docs qualification, byte-for-byte rebuild: release artifacts;
+#   ci.yml's release-archives and package-rebuild jobs.
+# - Tests outside the changed-path selection: the full suites run in ci.yml.
 on:
   push:
     branches-ignore: [main, 'kci/**']
@@ -29,9 +41,9 @@ defaults:
 jobs:
   quick:
     runs-on: ubuntu-24.04
-    # 2x (127 s on a restored cache, run 46867411523, + 102 s cold dependency build,
-    # warmer run 44703750604, + 220 s ArcadeDB image pull, ash_arcadic run 46859177795)
-    timeout-minutes: 15 # 449 s with a cold build and a slow image pull
+    # 2x (slowest green 129 s of 19, run 46869699549, + 102 s cold dependency build, warmer
+    # run 44703750604, + 220 s ArcadeDB image pull, ash_arcadic run 46859177795) = 902 s
+    timeout-minutes: 16
     env:
       MIX_ENV: test
       PW: probe-test-pw
@@ -70,34 +82,14 @@ jobs:
           if [ -z "$GRPC_PORT" ]; then echo "::error::no host port for gRPC" >&2; exit 1; fi
           echo "GRPC_PORT=$GRPC_PORT" >> "$GITHUB_ENV"
 
-      - name: Set up Elixir/OTP
-        uses: ./.github/actions/beam
+      - name: Edit checks (ci.yml's gate)
+        uses: ./.github/actions/gate
         with:
           elixir-version: ${{ steps.versions.outputs.elixir }}
           otp-version: ${{ steps.versions.outputs.otp }}
 
-      # Restore only: cache-warmer.yml on the default branch is the one writer.
-      - name: Restore deps and _build
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            deps
-            _build
-          key: ${{ runner.os }}-mix-${{ steps.versions.outputs.otp }}-${{ steps.versions.outputs.elixir }}-${{ hashFiles('mix.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-mix-${{ steps.versions.outputs.otp }}-${{ steps.versions.outputs.elixir }}-
-
-      - name: Install dependencies
-        run: mix deps.get --check-locked
-
-      - name: Check formatting
-        run: mix format --check-formatted
-
       - name: Compile (warnings as errors)
         run: mix compile --warnings-as-errors
-
-      - name: Credo
-        run: mix credo --strict
 
       - name: Select the tests that cover this branch
         id: select
@@ -139,8 +131,8 @@ jobs:
           include=(--include integration --include integration_ws --include integration_ts
             --include integration_bolt --include integration_grpc)
           if [ "$TESTS" = all ]; then
-            mix test --warnings-as-errors "${include[@]}"
+            mix test --warnings-as-errors --trace "${include[@]}"
           else
             read -ra files <<< "$TESTS"
-            mix test --warnings-as-errors "${include[@]}" "${files[@]}"
+            mix test --warnings-as-errors --trace "${include[@]}" "${files[@]}"
           fi

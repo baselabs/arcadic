@@ -16,9 +16,12 @@ in `.tool-versions`.
 2. Use `mix format` conventions and document public modules and functions
    with `@moduledoc` and `@doc`. Update [CHANGELOG.md](CHANGELOG.md) for
    changes to behavior, dependencies, or published contracts.
-3. Push the branch and check the completed quick run. It checks formatting,
-   compilation with warnings as errors, and strict Credo, then runs covering
-   tests against live HTTP, Bolt, and gRPC endpoints.
+3. Push the branch and check the completed quick run. It runs the same edit
+   checks as the qualification gate (install snippets, lock, formatting,
+   strict Credo, and the dependency audit), compiles with warnings as errors,
+   then runs covering tests against live HTTP, Bolt, and gRPC endpoints.
+   `.github/workflows/quick.yml` lists the checks that run only during
+   qualification and why.
 4. Open a pull request against `main`. A maintainer qualifies the exact
    commit on `kci/<full-sha>`. The `qualified` job must pass before `main`
    advances.
@@ -27,9 +30,11 @@ in `.tool-versions`.
 
 `mix quality` checks formatting, compiles with warnings as errors, runs
 strict Credo and unit tests, and runs Dialyzer. The qualification workflow
-also checks dependencies, builds the ExDoc pages, and tests optional
-dependency configurations. The TLS and shutdown tests run during
-qualification.
+starts with one gate job for the checks that need no build: install
+snippets, lock consistency, formatting, strict Credo, and the dependency
+audit. Every job that builds or tests waits for it. Those jobs then build
+the ExDoc pages, test optional dependency configurations, and run the TLS
+and shutdown tests.
 
 The integration workflow starts a disposable ArcadeDB server at the pin
 listed in [Compatibility](documentation/topics/client/compatibility.md).

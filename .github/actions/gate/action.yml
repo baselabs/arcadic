@@ -1,0 +1,61 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
+name: Edit checks
+description: >-
+  Every check computable from the edit without building the project: install snippets, lock
+  consistency, formatting, strict Credo and the dependency audit. ci.yml's gate job and
+  quick.yml both run this action, so the landing gate and the branch check cannot drift.
+inputs:
+  elixir-version:
+    description: Exact Elixir version with its -otp-NN build suffix.
+    required: true
+  otp-version:
+    description: Exact full Erlang/OTP version.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/beam
+      with:
+        elixir-version: ${{ inputs.elixir-version }}
+        otp-version: ${{ inputs.otp-version }}
+
+    - name: Check consumer install snippets
+      shell: bash
+      run: |
+        elixir scripts/check_install_snippets_test.exs
+        elixir scripts/check_install_snippets.exs
+
+    # Restore only: cache-warmer.yml on the default branch is the one writer.
+    - name: Restore deps and _build
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          deps
+          _build
+        key: ${{ runner.os }}-mix-${{ inputs.otp-version }}-${{ inputs.elixir-version }}-${{ hashFiles('mix.lock') }}
+        restore-keys: |
+          ${{ runner.os }}-mix-${{ inputs.otp-version }}-${{ inputs.elixir-version }}-
+
+    - name: Check the lock against mix.exs
+      shell: bash
+      run: mix deps.get --check-locked
+
+    # Formatter output is Elixir-version-dependent; the default toolchain's is canonical.
+    - name: Check formatting
+      shell: bash
+      run: mix format --check-formatted
+
+    - name: Credo
+      shell: bash
+      run: mix credo --strict
+
+    # The `audit` alias: unused lock entries, retired Hex packages and known advisories.
+    # MixAudit is a dev-only dependency.
+    - name: Audit dependencies
+      shell: bash
+      env:
+        MIX_ENV: dev
+      run: mix audit
