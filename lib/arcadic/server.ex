@@ -63,9 +63,7 @@ defmodule Arcadic.Server do
   def database_exists?(%Conn{} = conn, name),
     do:
       with_valid(name, fn ->
-        Admin.span(:database_exists?, fn ->
-          with :ok <- Lease.check(conn), do: conn.transport.database_exists?(conn, name)
-        end)
+        Admin.span(:database_exists?, fn -> guarded_database_exists?(conn, name) end)
       end)
 
   def list_databases(conn) when not is_struct(conn, Conn),
@@ -340,6 +338,10 @@ defmodule Arcadic.Server do
 
   @spec shutdown!(Conn.t()) :: :ok
   def shutdown!(%Conn{} = conn), do: bang(shutdown(conn))
+
+  defp guarded_database_exists?(conn, name) do
+    with :ok <- Lease.check(conn), do: conn.transport.database_exists?(conn, name)
+  end
 
   defp with_valid(name, fun) do
     case Identifier.validate(name) do

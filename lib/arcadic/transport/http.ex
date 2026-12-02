@@ -22,10 +22,11 @@ defmodule Arcadic.Transport.HTTP do
   ArcadeDB handles statement retries through the `:retries` option.
   """
 
-  @behaviour Arcadic.Transport
-
-  alias Arcadic.{Conn, Error, Result, Telemetry, TransportError}
+  alias Arcadic.{Conn, Error, Result, Telemetry, Transport, TransportError}
   alias Arcadic.Migrator.Lease
+  alias Req.{Request, Response}
+
+  @behaviour Transport
 
   require Logger
 
@@ -74,7 +75,7 @@ defmodule Arcadic.Transport.HTTP do
   defp failover?(_result, _mode), do: false
 
   @impl true
-  @spec execute_with_index(Conn.t(), :read | :write, Arcadic.Transport.request(), keyword()) ::
+  @spec execute_with_index(Conn.t(), :read | :write, Transport.request(), keyword()) ::
           {:ok, Result.t(), integer() | nil} | {:error, Error.t() | TransportError.t()}
   def execute_with_index(conn, _, _, _) when not is_struct(conn, Conn),
     do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
@@ -84,7 +85,7 @@ defmodule Arcadic.Transport.HTTP do
     body = build_body(request, opts)
 
     case post(conn, path, body, opts) do
-      {:ok, %Req.Response{} = resp} = ok ->
+      {:ok, %Response{} = resp} = ok ->
         case handle_result(ok) do
           {:ok, rows} -> {:ok, rows, commit_index(resp)}
           {:error, _} = err -> err
@@ -98,8 +99,8 @@ defmodule Arcadic.Transport.HTTP do
   # The HA commit-index bookmark rides the X-ArcadeDB-Commit-Index response header; absent on a
   # single (non-HA) server. Parse value-free (Integer.parse, never String.to_integer which would
   # echo a malformed value into a raise — Rule 3).
-  defp commit_index(%Req.Response{} = resp) do
-    case Req.Response.get_header(resp, "x-arcadedb-commit-index") do
+  defp commit_index(%Response{} = resp) do
+    case Response.get_header(resp, "x-arcadedb-commit-index") do
       [raw | _] ->
         case Integer.parse(raw) do
           {n, _} -> n
@@ -112,8 +113,7 @@ defmodule Arcadic.Transport.HTTP do
   end
 
   @impl true
-  @spec explain(Conn.t(), Arcadic.Transport.request(), keyword()) ::
-          Arcadic.Transport.plan_result()
+  @spec explain(Conn.t(), Transport.request(), keyword()) :: Transport.plan_result()
   def explain(conn, _, _) when not is_struct(conn, Conn),
     do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
 
@@ -170,7 +170,7 @@ defmodule Arcadic.Transport.HTTP do
   @rid_alias_re ~r/(?:`|\bas\s+`?)@rid/i
 
   @impl true
-  @spec query_stream(Conn.t(), Arcadic.Transport.request(), keyword()) ::
+  @spec query_stream(Conn.t(), Transport.request(), keyword()) ::
           {:ok, Enumerable.t()} | {:error, Error.t()}
   def query_stream(conn, _, _) when not is_struct(conn, Conn),
     do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
@@ -474,7 +474,7 @@ defmodule Arcadic.Transport.HTTP do
     body = isolation_body(opts[:isolation])
 
     case post(conn, "/api/v1/begin/#{conn.database}", body, opts) do
-      {:ok, %Req.Response{status: status} = resp} when status in 200..299 ->
+      {:ok, %Response{status: status} = resp} when status in 200..299 ->
         case session_id(resp) do
           nil ->
             {:error,
@@ -515,7 +515,7 @@ defmodule Arcadic.Transport.HTTP do
         "unknown isolation; allowed: [:read_committed, :repeatable_read]"
       )
 
-  defp session_id(%Req.Response{headers: headers}) do
+  defp session_id(%Response{headers: headers}) do
     case headers["arcadedb-session-id"] do
       [id | _] -> id
       _ -> nil
@@ -524,12 +524,12 @@ defmodule Arcadic.Transport.HTTP do
 
   defp handle_status_only({:error, %Error{} = err}), do: {:error, err}
 
-  defp handle_status_only({:ok, %Req.Response{status: status}}) when status in 200..299, do: :ok
+  defp handle_status_only({:ok, %Response{status: status}}) when status in 200..299, do: :ok
 
-  defp handle_status_only({:ok, %Req.Response{status: status, body: body}}) when is_map(body),
+  defp handle_status_only({:ok, %Response{status: status, body: body}}) when is_map(body),
     do: {:error, Error.from_response(status, body)}
 
-  defp handle_status_only({:ok, %Req.Response{status: status}}),
+  defp handle_status_only({:ok, %Response{status: status}}),
     do: {:error, Error.from_response(status, %{"error" => "HTTP #{status}"})}
 
   defp handle_status_only({:error, %{reason: reason}}),
@@ -538,7 +538,7 @@ defmodule Arcadic.Transport.HTTP do
   defp handle_status_only({:error, _}), do: {:error, %TransportError{reason: :unknown}}
 
   @doc false
-  @spec build_body(Arcadic.Transport.request(), keyword()) :: map()
+  @spec build_body(Transport.request(), keyword()) :: map()
   def build_body(%{statement: statement, params: params, language: language}, opts) do
     %{language: language, command: statement}
     |> put_if(map_size(params) > 0, :params, params)
@@ -554,7 +554,7 @@ defmodule Arcadic.Transport.HTTP do
   # Shared POST used by execute/begin/commit/rollback/server ops.
   @doc false
   @spec post(Conn.t(), String.t(), map() | nil, keyword()) ::
-          {:ok, Req.Response.t()} | {:error, Exception.t()}
+          {:ok, Response.t()} | {:error, Exception.t()}
   def post(conn, path, body, opts \\ [])
 
   def post(conn, _, _, _) when not is_struct(conn, Conn),
@@ -590,14 +590,14 @@ defmodule Arcadic.Transport.HTTP do
     (extra_opts ++ req_opts)
     |> Enum.reject(fn {_k, v} -> is_nil(v) end)
     |> Req.new()
-    |> Req.Request.prepend_response_steps(reject_redirect: &reject_redirect/1)
+    |> Request.prepend_response_steps(reject_redirect: &reject_redirect/1)
     |> Req.request()
   end
 
   # With redirects disabled, reject the status before Req can decode an untrusted body.
-  defp reject_redirect({%Req.Request{options: %{redirect: false}} = request, response})
+  defp reject_redirect({%Request{options: %{redirect: false}} = request, response})
        when response.status in 300..399 do
-    Req.Request.halt(request, %Error{
+    Request.halt(request, %Error{
       reason: :http_redirect,
       http_status: response.status,
       message: "HTTP redirect refused"
@@ -643,22 +643,22 @@ defmodule Arcadic.Transport.HTTP do
   defp maybe_read_after(headers, _conn), do: headers
 
   # Result handling for a query/command response.
-  defp handle_result({:ok, %Req.Response{status: status, body: body}})
+  defp handle_result({:ok, %Response{status: status, body: body}})
        when status in 200..299 and is_map(body) do
     Result.normalize(body)
   end
 
   # A 2xx whose body is empty/non-map (Req leaves an empty body as "") is a
   # no-result success — degrade to an empty row list, never a FunctionClauseError.
-  defp handle_result({:ok, %Req.Response{status: status}}) when status in 200..299 do
+  defp handle_result({:ok, %Response{status: status}}) when status in 200..299 do
     {:ok, []}
   end
 
-  defp handle_result({:ok, %Req.Response{status: status, body: body}}) when is_map(body) do
+  defp handle_result({:ok, %Response{status: status, body: body}}) when is_map(body) do
     {:error, Error.from_response(status, body)}
   end
 
-  defp handle_result({:ok, %Req.Response{status: status}}) do
+  defp handle_result({:ok, %Response{status: status}}) do
     {:error, Error.from_response(status, %{"error" => "HTTP #{status}"})}
   end
 
@@ -686,17 +686,17 @@ defmodule Arcadic.Transport.HTTP do
   # An already-typed Arcadic.Error (the param-encoding boundary) passes through untouched.
   defp handle_plan_result({:error, %Error{} = err}), do: {:error, err}
 
-  defp handle_plan_result({:ok, %Req.Response{status: status, body: body}})
+  defp handle_plan_result({:ok, %Response{status: status, body: body}})
        when status in 200..299 and is_map(body),
        do: Result.normalize_plan(body)
 
-  defp handle_plan_result({:ok, %Req.Response{status: status}}) when status in 200..299,
+  defp handle_plan_result({:ok, %Response{status: status}}) when status in 200..299,
     do: {:ok, %{plan: "", plan_tree: %{}, rows: []}}
 
-  defp handle_plan_result({:ok, %Req.Response{status: status, body: body}}) when is_map(body),
+  defp handle_plan_result({:ok, %Response{status: status, body: body}}) when is_map(body),
     do: {:error, Error.from_response(status, body)}
 
-  defp handle_plan_result({:ok, %Req.Response{status: status}}),
+  defp handle_plan_result({:ok, %Response{status: status}}),
     do: {:error, Error.from_response(status, %{"error" => "HTTP #{status}"})}
 
   defp handle_plan_result({:error, %{reason: reason}}),
@@ -759,10 +759,10 @@ defmodule Arcadic.Transport.HTTP do
     # The /ts write contract is 204 exactly. Any OTHER 2xx is off-contract (fail closed, F8) —
     # handle_status_only's blanket 2xx→:ok must not admit it; its non-2xx/fault arms still apply.
     case request(conn, :post, path, opts, headers: [{"content-type", "text/plain"}], body: lines) do
-      {:ok, %Req.Response{status: 204}} ->
+      {:ok, %Response{status: 204}} ->
         :ok
 
-      {:ok, %Req.Response{status: status}} when status in 200..299 ->
+      {:ok, %Response{status: status}} when status in 200..299 ->
         {:error, %Error{reason: :unexpected_response, message: "off-contract ts write response"}}
 
       other ->
@@ -783,7 +783,7 @@ defmodule Arcadic.Transport.HTTP do
   @impl true
   def ts_query(%Conn{} = conn, body, opts) do
     case post(conn, "/api/v1/ts/#{conn.database}/query", body, opts) do
-      {:ok, %Req.Response{status: status, body: b}} when status in 200..299 ->
+      {:ok, %Response{status: status, body: b}} when status in 200..299 ->
         shape_ts_query(b)
 
       other ->
@@ -857,7 +857,7 @@ defmodule Arcadic.Transport.HTTP do
     # server always sends "columns" (probed) and sends "latest": null for an empty type
     # (on-contract; normalize to []). A 2xx map missing either key is off-contract → drop_ok path.
     case raw_get(conn, path, opts) do
-      {:ok, %Req.Response{status: status, body: %{"latest" => latest, "columns" => columns}}}
+      {:ok, %Response{status: status, body: %{"latest" => latest, "columns" => columns}}}
       when status in 200..299 ->
         {:ok, %{columns: columns, latest: latest || []}}
 
@@ -885,11 +885,11 @@ defmodule Arcadic.Transport.HTTP do
     # The success arm REQUIRES the "data" key (F9) — a keyless success envelope is off-contract
     # and falls through to the drop_ok fail-closed path, never a fabricated %{}.
     case raw_get(conn, path, opts) do
-      {:ok, %Req.Response{status: status, body: %{"status" => "success", "data" => data}}}
+      {:ok, %Response{status: status, body: %{"status" => "success", "data" => data}}}
       when status in 200..299 ->
         {:ok, data}
 
-      {:ok, %Req.Response{status: status, body: %{"status" => "error"} = b}} ->
+      {:ok, %Response{status: status, body: %{"status" => "error"} = b}} ->
         {:error,
          Error.from_response(max(status, 400), %{
            "error" => b["errorType"] || "prometheus error",
@@ -917,13 +917,13 @@ defmodule Arcadic.Transport.HTTP do
   @impl true
   def server_get(%Conn{} = conn, path) do
     case raw_get(conn, path) do
-      {:ok, %Req.Response{status: status, body: body}} when status in 200..299 and is_map(body) ->
+      {:ok, %Response{status: status, body: body}} when status in 200..299 and is_map(body) ->
         {:ok, body}
 
-      {:ok, %Req.Response{status: status, body: body}} when is_map(body) ->
+      {:ok, %Response{status: status, body: body}} when is_map(body) ->
         {:error, Error.from_response(status, body)}
 
-      {:ok, %Req.Response{status: status}} ->
+      {:ok, %Response{status: status}} ->
         {:error, Error.from_response(status, %{"error" => "HTTP #{status}"})}
 
       {:error, %Error{}} = err ->
@@ -943,8 +943,8 @@ defmodule Arcadic.Transport.HTTP do
   @impl true
   def health?(%Conn{} = conn) do
     case raw_get(conn, "/api/v1/health") do
-      {:ok, %Req.Response{status: 204}} -> {:ok, true}
-      {:ok, %Req.Response{}} -> {:ok, false}
+      {:ok, %Response{status: 204}} -> {:ok, true}
+      {:ok, %Response{}} -> {:ok, false}
       {:error, %Error{}} = err -> err
       {:error, %{reason: reason}} -> {:error, %TransportError{reason: reason}}
       {:error, _} -> {:error, %TransportError{reason: :unknown}}
@@ -957,14 +957,14 @@ defmodule Arcadic.Transport.HTTP do
   @impl true
   def login(%Conn{} = conn) do
     case post(conn, "/api/v1/login", nil, []) do
-      {:ok, %Req.Response{status: status, body: %{"token" => token}}}
+      {:ok, %Response{status: status, body: %{"token" => token}}}
       when status in 200..299 and is_binary(token) ->
         {:ok, token}
 
-      {:ok, %Req.Response{status: status, body: body}} when is_map(body) ->
+      {:ok, %Response{status: status, body: body}} when is_map(body) ->
         {:error, Error.from_response(status, body)}
 
-      {:ok, %Req.Response{status: status}} ->
+      {:ok, %Response{status: status}} ->
         {:error, Error.from_response(status, %{"error" => "HTTP #{status}"})}
 
       # Already-typed arcadic errors (the param/credentials encoding boundary) pass through.
@@ -1046,13 +1046,13 @@ defmodule Arcadic.Transport.HTTP do
       {:error, %Error{}} = err ->
         err
 
-      {:ok, %Req.Response{status: status}} when status in 200..299 ->
+      {:ok, %Response{status: status}} when status in 200..299 ->
         :ok
 
-      {:ok, %Req.Response{status: status, body: b}} when is_map(b) ->
+      {:ok, %Response{status: status, body: b}} when is_map(b) ->
         {:error, Error.from_response(status, b)}
 
-      {:ok, %Req.Response{status: status}} ->
+      {:ok, %Response{status: status}} ->
         {:error, Error.from_response(status, %{"error" => "HTTP #{status}"})}
 
       {:error, %{reason: reason}} ->
@@ -1069,8 +1069,8 @@ defmodule Arcadic.Transport.HTTP do
   @impl true
   def ready?(%Conn{} = conn) do
     case raw_get(conn, "/api/v1/ready") do
-      {:ok, %Req.Response{status: 204}} -> {:ok, true}
-      {:ok, %Req.Response{}} -> {:ok, false}
+      {:ok, %Response{status: 204}} -> {:ok, true}
+      {:ok, %Response{}} -> {:ok, false}
       {:error, %Error{}} = err -> err
       {:error, %{reason: reason}} -> {:error, %TransportError{reason: reason}}
       {:error, _} -> {:error, %TransportError{reason: :unknown}}
@@ -1087,13 +1087,13 @@ defmodule Arcadic.Transport.HTTP do
 
   defp unwrap_body({:error, %Error{} = err}), do: {:error, err}
 
-  defp unwrap_body({:ok, %Req.Response{status: status, body: body}}) when status in 200..299,
+  defp unwrap_body({:ok, %Response{status: status, body: body}}) when status in 200..299,
     do: {:ok, body}
 
-  defp unwrap_body({:ok, %Req.Response{status: status, body: body}}) when is_map(body),
+  defp unwrap_body({:ok, %Response{status: status, body: body}}) when is_map(body),
     do: {:error, Error.from_response(status, body)}
 
-  defp unwrap_body({:ok, %Req.Response{status: status}}),
+  defp unwrap_body({:ok, %Response{status: status}}),
     do: {:error, Error.from_response(status, %{"error" => "HTTP #{status}"})}
 
   defp unwrap_body({:error, %{reason: reason}}), do: {:error, %TransportError{reason: reason}}

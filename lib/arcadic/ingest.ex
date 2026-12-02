@@ -62,12 +62,7 @@ defmodule Arcadic.Ingest do
     validate_opt_values!(opts)
 
     with :ok <- validate_class(target_class) do
-      Telemetry.span(:ingest, %{operation: :insert, mode: :write}, fn ->
-        result =
-          with :ok <- Lease.check(conn), do: dispatch(conn, target_class, rows, opts)
-
-        {result, stop_meta(result)}
-      end)
+      insert_rows(conn, target_class, rows, opts)
     end
   end
 
@@ -87,6 +82,13 @@ defmodule Arcadic.Ingest do
   end
 
   # --- private ---
+
+  defp insert_rows(conn, target_class, rows, opts) do
+    Telemetry.span(:ingest, %{operation: :insert, mode: :write}, fn ->
+      result = with :ok <- Lease.check(conn), do: dispatch(conn, target_class, rows, opts)
+      {result, stop_meta(result)}
+    end)
+  end
 
   # `Opts.validate_keys!` guards only KEYS; the option VALUES flow to the wire otherwise unchecked
   # (the Bulk precedent): a non-integer `:chunk_size` survives gRPC's term-ordered `max/2` and

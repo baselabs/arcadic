@@ -13,6 +13,7 @@ defmodule Arcadic.Conn do
   """
 
   alias Arcadic.{Identifier, Opts}
+  alias Arcadic.Transport.{Bolt, Grpc, HTTP}
 
   @type consistency :: :eventual | :read_your_writes | :linearizable
 
@@ -41,7 +42,7 @@ defmodule Arcadic.Conn do
     :timeout,
     :request_timeout,
     :read_after,
-    transport: Arcadic.Transport.HTTP,
+    transport: HTTP,
     transport_options: [],
     consistency: :eventual,
     hosts: []
@@ -93,7 +94,7 @@ defmodule Arcadic.Conn do
     Opts.validate_keys!(opts, @connect_opts)
     auth = opts[:auth] || raise ArgumentError, "Arcadic.connect/3 requires :auth {user, pass}"
     reject_userinfo_conflict!(base_url)
-    transport = Keyword.get(opts, :transport, Arcadic.Transport.HTTP)
+    transport = Keyword.get(opts, :transport, HTTP)
     validate_identifier!(database)
     validate_auth!(auth, transport)
 
@@ -154,10 +155,10 @@ defmodule Arcadic.Conn do
 
   @doc "Derive a Bearer-auth handle from a Basic one (typically after `Arcadic.Security.login/1`)."
   @spec with_bearer(t(), String.t()) :: t()
-  def with_bearer(%__MODULE__{transport: Arcadic.Transport.Bolt}, _token),
+  def with_bearer(%__MODULE__{transport: Bolt}, _token),
     do: raise(ArgumentError, "bearer auth requires the HTTP transport")
 
-  def with_bearer(%__MODULE__{transport: Arcadic.Transport.Grpc}, _token),
+  def with_bearer(%__MODULE__{transport: Grpc}, _token),
     do: raise(ArgumentError, "bearer auth requires the HTTP transport")
 
   def with_bearer(%__MODULE__{} = conn, token) when is_binary(token),
@@ -173,7 +174,7 @@ defmodule Arcadic.Conn do
   @doc "Derive a handle with a read-consistency level; validates and clears the session. HTTP-only."
   @spec with_consistency(t(), consistency()) :: t()
   def with_consistency(%__MODULE__{transport: transport}, level)
-      when transport in [Arcadic.Transport.Bolt, Arcadic.Transport.Grpc] and level != :eventual,
+      when transport in [Bolt, Grpc] and level != :eventual,
       do: raise(ArgumentError, "read-consistency requires the HTTP transport")
 
   def with_consistency(%__MODULE__{} = conn, level) do
@@ -192,10 +193,10 @@ defmodule Arcadic.Conn do
   # :username/:password; gRPC: {user, pass} → x-arcade-* metadata), never a bearer token, so a
   # {:bearer, _} conn on either would SILENTLY drop the token and send blank/no creds — a fail-open.
   # Reject value-free at construction.
-  defp validate_auth!({:bearer, _}, Arcadic.Transport.Bolt),
+  defp validate_auth!({:bearer, _}, Bolt),
     do: raise(ArgumentError, "bearer auth requires the HTTP transport")
 
-  defp validate_auth!({:bearer, _}, Arcadic.Transport.Grpc),
+  defp validate_auth!({:bearer, _}, Grpc),
     do: raise(ArgumentError, "bearer auth requires the HTTP transport")
 
   defp validate_auth!(_auth, _transport), do: :ok
@@ -206,8 +207,7 @@ defmodule Arcadic.Conn do
   defp validate_consistency!(:eventual, _transport), do: :ok
 
   defp validate_consistency!(level, transport)
-       when transport in [Arcadic.Transport.Bolt, Arcadic.Transport.Grpc] and
-              level in @consistency_levels and level != :eventual,
+       when transport in [Bolt, Grpc] and level in @consistency_levels and level != :eventual,
        do: raise(ArgumentError, "read-consistency requires the HTTP transport")
 
   defp validate_consistency!(level, _transport) when level in @consistency_levels, do: :ok
@@ -224,8 +224,7 @@ defmodule Arcadic.Conn do
   # construction (never echo the value). Multi-host is HTTP-only.
   defp validate_hosts!([], _transport), do: :ok
 
-  defp validate_hosts!(_hosts, transport)
-       when transport in [Arcadic.Transport.Bolt, Arcadic.Transport.Grpc],
+  defp validate_hosts!(_hosts, transport) when transport in [Bolt, Grpc],
        do: raise(ArgumentError, "multi-host failover requires the HTTP transport")
 
   defp validate_hosts!(hosts, _transport) when is_list(hosts) do
@@ -254,6 +253,7 @@ defmodule Arcadic.Conn do
 
   defimpl Inspect do
     import Inspect.Algebra
+    import Kernel, except: [inspect: 2]
 
     def inspect(conn, opts) do
       concat([

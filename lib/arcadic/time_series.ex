@@ -958,13 +958,17 @@ defmodule Arcadic.TimeSeries do
   # ts_latest; ts_prom_get (T6) passes 4.
   defp dispatch_read(%Conn{transport: transport} = conn, callback, op, fun, arity \\ 3) do
     if callback?(transport, callback, arity) do
-      Telemetry.span(:timeseries, %{operation: op, mode: :read}, fn ->
-        result = with :ok <- Lease.check(conn), do: fun.(transport)
-        {result, read_stop_meta(result)}
-      end)
+      read_with_span(conn, op, fun)
     else
       {:error, %Error{reason: :not_supported, message: "transport does not support time-series"}}
     end
+  end
+
+  defp read_with_span(conn, op, fun) do
+    Telemetry.span(:timeseries, %{operation: op, mode: :read}, fn ->
+      result = with :ok <- Lease.check(conn), do: fun.(conn.transport)
+      {result, read_stop_meta(result)}
+    end)
   end
 
   defp read_stop_meta({:ok, %{count: count}}) when is_integer(count),

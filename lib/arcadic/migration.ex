@@ -35,16 +35,18 @@ defmodule Arcadic.Migration do
       end
   """
 
+  alias Arcadic.Conn
+
   @doc "A unique, ascending version (integer — typically a timestamp)."
   @callback version() :: pos_integer()
   @doc "Apply the migration. Only `:ok` finalizes; `{:error, reason}` leaves the attempt marker."
-  @callback up(Arcadic.Conn.t()) :: :ok | {:error, term()}
+  @callback up(Conn.t()) :: :ok | {:error, term()}
   @doc "Reverse the migration. Only `:ok` finalizes; `{:error, reason}` leaves the attempt marker."
-  @callback down(Arcadic.Conn.t()) :: :ok | {:error, term()}
+  @callback down(Conn.t()) :: :ok | {:error, term()}
   @doc "Whether either direction can safely replay after partially applied schema changes."
   @callback schema_only?() :: boolean()
   @doc "Check whether the migration can be reversed, without changing schema or data."
-  @callback preflight_down(Arcadic.Conn.t()) :: :ok | {:error, term()}
+  @callback preflight_down(Conn.t()) :: :ok | {:error, term()}
 
   @optional_callbacks schema_only?: 0, preflight_down: 1
 end

@@ -32,17 +32,18 @@ defmodule Arcadic.MigrationSource do
           {:ok, [module()]} | {:error, :invalid_migration_file | duplicate_error()}
   def ordered(modules) do
     with {:ok, entries} <- entries(modules) do
-      duplicates =
-        entries
-        |> Enum.frequencies_by(&elem(&1, 0))
-        |> Enum.flat_map(fn {version, count} -> if count > 1, do: [version], else: [] end)
-        |> Enum.sort()
-
-      case duplicates do
+      case duplicate_versions(entries) do
         [] -> {:ok, entries |> Enum.sort() |> Enum.map(&elem(&1, 1))}
-        _ -> {:error, {:duplicate_migration_versions, duplicates}}
+        duplicates -> {:error, {:duplicate_migration_versions, duplicates}}
       end
     end
+  end
+
+  defp duplicate_versions(entries) do
+    entries
+    |> Enum.frequencies_by(&elem(&1, 0))
+    |> Enum.flat_map(fn {version, count} -> if count > 1, do: [version], else: [] end)
+    |> Enum.sort()
   end
 
   defp load_files(dir, files) do

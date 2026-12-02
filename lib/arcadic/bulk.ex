@@ -73,10 +73,7 @@ defmodule Arcadic.Bulk do
     validate_opt_values!(opts)
 
     with {:ok, ndjson} <- encode_ndjson(records) do
-      Telemetry.span(:bulk, %{operation: :ingest, mode: :write}, fn ->
-        result = with :ok <- Lease.check(conn), do: dispatch(conn, ndjson, opts)
-        {shape(result), stop_meta(result)}
-      end)
+      ingest_ndjson(conn, ndjson, opts)
     end
   end
 
@@ -96,6 +93,13 @@ defmodule Arcadic.Bulk do
   end
 
   # --- private ---
+
+  defp ingest_ndjson(conn, ndjson, opts) do
+    Telemetry.span(:bulk, %{operation: :ingest, mode: :write}, fn ->
+      result = with :ok <- Lease.check(conn), do: dispatch(conn, ndjson, opts)
+      {shape(result), stop_meta(result)}
+    end)
+  end
 
   # `Opts.validate_keys!` guards only KEYS; the option VALUES flow to the wire otherwise unchecked.
   # `:commit_every`/`:timeout` must be positive integers, `:light_edges` a boolean. Value-free (house

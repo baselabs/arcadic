@@ -37,6 +37,7 @@ defmodule Arcadic.Migrator do
 
   alias Arcadic.{Conn, Error, MigrationSource, Opts}
   alias Arcadic.Migrator.{Lease, Ledger}
+  alias Arcadic.Transport.Bolt
 
   @type source :: module() | [module()]
   @type result :: {:ok, non_neg_integer()} | {:error, term()}
@@ -70,11 +71,7 @@ defmodule Arcadic.Migrator do
          :ok <- refuse_interrupted(rows) do
       applied = MapSet.new(done_rows(rows), & &1.version)
 
-      {:ok,
-       Enum.map(modules, fn mod ->
-         version = mod.version()
-         {version, if(MapSet.member?(applied, version), do: :up, else: :down)}
-       end)}
+      {:ok, Enum.map(modules, &migration_status(&1.version(), applied))}
     end
   end
 
@@ -180,6 +177,10 @@ defmodule Arcadic.Migrator do
     end)
   end
 
+  defp migration_status(version, applied) do
+    {version, if(MapSet.member?(applied, version), do: :up, else: :down)}
+  end
+
   defp baseline_prefix(context, modules, rows, version, asserted, verify) do
     prefix = Enum.take_while(modules, &(&1.version() <= version))
     versions = MapSet.new(prefix, & &1.version())
@@ -221,10 +222,9 @@ defmodule Arcadic.Migrator do
 
     result =
       Lease.fenced(context.lease, fn tx ->
-        with :ok <-
-               each(prefix, fn mod ->
-                 record_baseline_version(tx, context, applied, mod.version(), asserted)
-               end) do
+        record_version = &record_baseline_version(tx, context, applied, &1.version(), asserted)
+
+        with :ok <- each(prefix, record_version) do
           Ledger.set_floor(tx, context.namespace, floor, version, context.fence)
         end
       end)
@@ -486,7 +486,7 @@ defmodule Arcadic.Migrator do
     Lease.release(lease)
   end
 
-  defp validate_conn!(%Conn{transport: Arcadic.Transport.Bolt}) do
+  defp validate_conn!(%Conn{transport: Bolt}) do
     raise ArgumentError, "migrator requires a SQL-capable connection"
   end
 

@@ -13,7 +13,7 @@ defmodule Arcadic.Vector do
   full-text searches use allowlist-validated RID literals for their candidate filter.
   Validation errors omit caller values.
   """
-  alias Arcadic.{Conn, FullText, Identifier, Opts, RidFilter}
+  alias Arcadic.{Conn, FullText, Identifier, Opts, RidFilter, Telemetry}
 
   @doc "Builds the ArcadeDB index reference `\"Type[property]\"`, validating both identifiers."
   @spec index_ref(String.t(), String.t()) :: {:ok, String.t()} | {:error, :invalid_identifier}
@@ -644,7 +644,7 @@ defmodule Arcadic.Vector do
   end
 
   defp maybe_signal_preexisting([%{"totalIndexed" => n} | _]) when is_integer(n) and n > 0,
-    do: Arcadic.Telemetry.event([:arcadic, :vector, :sparse_index_preexisting], %{count: n}, %{})
+    do: Telemetry.event([:arcadic, :vector, :sparse_index_preexisting], %{count: n}, %{})
 
   defp maybe_signal_preexisting(_), do: :ok
 

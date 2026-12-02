@@ -12,7 +12,7 @@ defmodule Arcadic do
   classification.
   """
 
-  alias Arcadic.{Conn, Opts, Result, Telemetry}
+  alias Arcadic.{Conn, Error, Opts, Result, Telemetry, Transaction}
   alias Arcadic.Migrator.Lease
 
   @language_allowlist ~w(cypher sql sqlscript gremlin graphql mongo)
@@ -322,7 +322,7 @@ defmodule Arcadic do
   On a migration connection, use an eager query.
   """
   @spec query_stream(Conn.t(), String.t(), map(), keyword()) ::
-          {:ok, Enumerable.t()} | {:error, Arcadic.Error.t()}
+          {:ok, Enumerable.t()} | {:error, Error.t()}
   def query_stream(conn, statement, params \\ %{}, opts \\ [])
 
   def query_stream(conn, _, _, _) when not is_struct(conn, Conn),
@@ -342,19 +342,18 @@ defmodule Arcadic do
       request = %{statement: statement, params: params, language: opts[:language] || "cypher"}
       conn.transport.query_stream(conn, request, opts)
     else
-      {:error,
-       %Arcadic.Error{reason: :not_supported, message: "transport does not support streaming"}}
+      {:error, %Error{reason: :not_supported, message: "transport does not support streaming"}}
     end
   end
 
   @doc "Run a function within a session transaction. See `Arcadic.Transaction.transaction/3`."
   @spec transaction(Conn.t(), (Conn.t() -> result), keyword()) :: {:ok, result} | {:error, term()}
         when result: var
-  defdelegate transaction(conn, fun, opts \\ []), to: Arcadic.Transaction
+  defdelegate transaction(conn, fun, opts \\ []), to: Transaction
 
   @doc "Roll back the current transaction with a reason. See `Arcadic.Transaction.rollback/2`."
   @spec rollback(Conn.t(), term()) :: no_return()
-  defdelegate rollback(tx, reason), to: Arcadic.Transaction
+  defdelegate rollback(tx, reason), to: Transaction
 
   # ── internals ──────────────────────────────────────────────────────────────
 
@@ -395,7 +394,7 @@ defmodule Arcadic do
       dispatch_bookmarked(conn, mode, statement, params, opts)
     else
       {:error,
-       %Arcadic.Error{
+       %Error{
          reason: :not_supported,
          message: "transport does not support bookmarked reads/writes"
        }}
@@ -457,7 +456,7 @@ defmodule Arcadic do
       dispatch_explain(conn, mode, statement, params, opts)
     else
       {:error,
-       %Arcadic.Error{
+       %Error{
          reason: :not_supported,
          message: "transport does not support explain/profile"
        }}
@@ -497,14 +496,13 @@ defmodule Arcadic do
          function_exported?(conn.transport, :execute_async, 3) do
       conn.transport.execute_async(conn, request, opts)
     else
-      {:error,
-       %Arcadic.Error{reason: :not_supported, message: "transport does not support async writes"}}
+      {:error, %Error{reason: :not_supported, message: "transport does not support async writes"}}
     end
   end
 
   defp migration_request_not_supported do
     {:error,
-     %Arcadic.Error{
+     %Error{
        reason: :not_supported,
        message: "a migration connection requires synchronous statements with eager results"
      }}
