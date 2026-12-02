@@ -6,10 +6,10 @@ defmodule Arcadic.OptionalTransportsTest do
   use ExUnit.Case, async: true
 
   # Each optional dependency's tests compile only where it is present; this keeps those gates
-  # from passing vacuously, on a host with the dependency and on one without it. protobuf is
-  # covered through grpc: the gRPC transport compiles only when both are present.
+  # from passing vacuously, on a host with the dependency and on one without it. The native
+  # gRPC transport compiles only when protobuf is present.
   @gated [
-    grpc: [Arcadic.Transport.Grpc, Arcadic.Transport.Grpc.ChannelPool],
+    protobuf: [Arcadic.Transport.Grpc, Arcadic.Transport.Grpc.ChannelPool],
     db_connection: [Arcadic.Transport.Bolt, Arcadic.Transport.Bolt.Connection],
     mint_web_socket: [Mint.WebSocket]
   ]

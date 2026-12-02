@@ -452,7 +452,9 @@ if Code.ensure_loaded?(Protobuf) do
         assert {:error, error} = unique_insert(c, "ProductionUnique", value)
         assert error == %Error{reason: :duplicate_key}
         assert_receive {:command_stop, %{reason: :duplicate_key} = metadata}
-        assert Map.keys(metadata) -- Arcadic.Telemetry.allowed_meta_keys() == []
+        # :telemetry.span/3 adds :telemetry_span_context; Arcadic's own keys are allowlisted.
+        allowed = [:telemetry_span_context | Arcadic.Telemetry.allowed_meta_keys()]
+        assert Map.keys(metadata) -- allowed == []
         refute inspect(metadata) =~ value
         refute inspect(metadata) =~ c.database
       after
