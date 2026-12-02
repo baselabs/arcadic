@@ -1037,12 +1037,13 @@ if Code.ensure_loaded?(Protobuf) do
     defp decode_record(_), do: %{}
 
     # A Cypher row that returns exactly one element (`RETURN n`) carries the element under its
-    # alias and as the row's own record. HTTP returns the element itself, so do the same: the
-    # row's RID identifies the single aliased document. An embedded document never carries the
-    # owning record's RID, so SQL element rows keep their properties.
+    # alias and as the row's own record, beside the `@` metadata the server copies to the row.
+    # HTTP returns the element itself, so do the same: the row's RID identifies the single
+    # aliased document. An embedded document never carries the owning record's RID, so SQL
+    # element rows keep their properties.
     defp single_element(decoded, rid) when rid not in [nil, ""] do
-      case Map.values(decoded) do
-        [%{"@rid" => ^rid} = element] -> {:ok, Map.delete(element, "@props")}
+      case Enum.reject(decoded, fn {key, _} -> String.starts_with?(key, "@") end) do
+        [{_alias, %{"@rid" => ^rid} = element}] -> {:ok, Map.delete(element, "@props")}
         _ -> :error
       end
     end
