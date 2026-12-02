@@ -196,6 +196,47 @@ if Code.ensure_loaded?(Protobuf) do
       assert %{__struct__: Decimal, sign: 1, coef: 1234, exp: -2} = row["amt"]
     end
 
+    test "query rows match HTTP for projected elements, aliases and embedded maps", %{
+      grpc: c,
+      http: h
+    } do
+      for ddl <- [
+            "CREATE VERTEX TYPE RowPerson",
+            "CREATE VERTEX TYPE RowCity",
+            "CREATE EDGE TYPE RowLives"
+          ],
+          do: Arcadic.command!(h, ddl, %{}, language: "sql")
+
+      Arcadic.command!(
+        h,
+        "CREATE (p:RowPerson {name: 'Ada', age: 36})-[:RowLives]->(:RowCity {name: 'Turin'})",
+        %{},
+        language: "cypher"
+      )
+
+      Arcadic.command!(h, "UPDATE RowPerson SET address = {'city': 'Turin'}", %{}, language: "sql")
+
+      statements = [
+        {"cypher", "MATCH (p:RowPerson) RETURN p"},
+        {"cypher", "MATCH (p:RowPerson)-[:RowLives]->(c:RowCity) RETURN p, c"},
+        {"cypher", "MATCH (p:RowPerson) RETURN p.name AS name, p.age AS age"},
+        {"sql", "SELECT FROM RowPerson"},
+        {"sql", "SELECT name, address FROM RowPerson"}
+      ]
+
+      for {language, statement} <- statements do
+        http_rows = Arcadic.query!(h, statement, %{}, language: language)
+        assert [_ | _] = http_rows
+        assert Arcadic.query!(c, statement, %{}, language: language) == http_rows, statement
+
+        assert {:ok, stream} = Arcadic.query_stream(c, statement, %{}, language: language)
+        assert Enum.to_list(stream) == http_rows, statement
+      end
+
+      assert [%{"name" => "Ada", "age" => 36, "@type" => "RowPerson"}] =
+               Arcadic.query!(c, "MATCH (p:RowPerson) RETURN p", %{}, language: "cypher")
+    end
+
     test "query preserves both signs of a wide decimal coefficient", %{grpc: c} do
       statement =
         "SELECT '123456789012345678901.23450'.asDecimal() AS positive, " <>

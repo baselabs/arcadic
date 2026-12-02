@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- gRPC query rows now match HTTP rows. A projected document decodes to a map
+  instead of raw JSON bytes, and a Cypher row that returns a single element
+  (`RETURN n`) returns the element's properties, `@rid` and `@type` at the top
+  level.
+
 ## [4.0.0] - 2026-12-02
 
 ### Breaking

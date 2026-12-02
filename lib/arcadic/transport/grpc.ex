@@ -1019,18 +1019,47 @@ if Code.ensure_loaded?(Protobuf) do
     end
 
     defp decode_record(%{properties: props} = rec) do
-      props
-      |> Map.new(fn {k, gv} -> {k, from_grpc_value(gv)} end)
-      |> put_identity("@rid", rec.rid)
-      |> put_identity("@type", rec.type)
+      decoded = Map.new(props, fn {k, gv} -> {k, from_grpc_value(gv)} end)
+
+      case single_element(decoded, rec.rid) do
+        {:ok, element} ->
+          element
+
+        :error ->
+          decoded
+          |> put_identity("@rid", rec.rid)
+          |> put_identity("@type", rec.type)
+      end
     end
 
     # Total fallback: a server that returns `found: true` with an unset `record` (proto3 → nil), or any
     # other unexpected shape, decodes to an empty map rather than a FunctionClauseError (value-free).
     defp decode_record(_), do: %{}
 
+    # A Cypher row that returns exactly one element (`RETURN n`) carries the element under its
+    # alias and as the row's own record. HTTP returns the element itself, so do the same: the
+    # row's RID identifies the single aliased document. An embedded document never carries the
+    # owning record's RID, so SQL element rows keep their properties.
+    defp single_element(decoded, rid) when rid not in [nil, ""] do
+      case Map.values(decoded) do
+        [%{"@rid" => ^rid} = element] -> {:ok, Map.delete(element, "@props")}
+        _ -> :error
+      end
+    end
+
+    defp single_element(_decoded, _rid), do: :error
+
     defp put_identity(map, _key, v) when v in [nil, ""], do: map
     defp put_identity(map, key, v), do: Map.put(map, key, v)
+
+    # ArcadeDB encodes a projected document as its HTTP JSON serialization by default. Decode it
+    # the way the HTTP transport decodes a response body, so both transports return the same row.
+    defp from_grpc_value(%GrpcValue{logical_type: "json", kind: {:bytes_value, json}}) do
+      case Jason.decode(json) do
+        {:ok, value} -> value
+        {:error, _} -> json
+      end
+    end
 
     defp from_grpc_value(%GrpcValue{kind: kind}), do: from_kind(kind)
     defp from_grpc_value(_), do: nil
