@@ -23,7 +23,7 @@ application without a framework dependency.
 
 ## Install
 
-Add `{:arcadic, "~> 2.1"}` to your Mix dependencies and run `mix deps.get`.
+Add `{:arcadic, "~> 2.2"}` to your Mix dependencies and run `mix deps.get`.
 
 ## Query a database
 
