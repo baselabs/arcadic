@@ -131,8 +131,8 @@ jobs:
           include=(--include integration --include integration_ws --include integration_ts
             --include integration_bolt --include integration_grpc)
           if [ "$TESTS" = all ]; then
-            mix test --warnings-as-errors --trace "${include[@]}"
+            mix test --warnings-as-errors "${include[@]}"
           else
             read -ra files <<< "$TESTS"
-            mix test --warnings-as-errors --trace "${include[@]}" "${files[@]}"
+            mix test --warnings-as-errors "${include[@]}" "${files[@]}"
           fi

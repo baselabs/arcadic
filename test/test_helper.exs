@@ -14,3 +14,9 @@ ExUnit.start(
     :integration_grpc_tls
   ]
 )
+
+# GitHub Actions sets CI=true. Print each test as it starts without --trace, which would run
+# one test case at a time and ignore test timeouts.
+if System.get_env("CI") == "true" do
+  ExUnit.configure(formatters: [Arcadic.Test.CIFormatter, ExUnit.CLIFormatter])
+end

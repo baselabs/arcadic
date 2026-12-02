@@ -108,8 +108,7 @@ jobs:
 
       - run: mix compile --warnings-as-errors
 
-      # --trace prints each test as it runs; the unit suite takes seconds either way.
-      - run: mix test --warnings-as-errors --trace
+      - run: mix test --warnings-as-errors
 
       - run: mix dialyzer
 
@@ -159,7 +158,7 @@ jobs:
 
       - run: mix compile --warnings-as-errors
 
-      - run: mix test --warnings-as-errors --trace
+      - run: mix test --warnings-as-errors
 
   # The smallest host on the default toolchain: every optional dependency removed (Bolt's
   # db_connection, mint_web_socket, grpc and protobuf today), so each one's absent branch
@@ -203,7 +202,7 @@ jobs:
 
       - run: mix compile --force --warnings-as-errors
 
-      - run: mix test --warnings-as-errors --trace
+      - run: mix test --warnings-as-errors
 
   integration:
     name: live integration (ArcadeDB 26.11.1)
