@@ -126,7 +126,7 @@ defmodule Arcadic.Transport.HTTPTest do
     end
 
     test "batch ingest and time-series writes refuse redirects", %{session_conn: tx} do
-      assert_redirect(HTTP.batch_ingest(tx, "{}\n", []), "POST", "/api/v1/batch/mydb")
+      assert_redirect(HTTP.batch_ingest(conn(), "{}\n", []), "POST", "/api/v1/batch/mydb")
       assert_redirect(HTTP.ts_write(tx, "metric value=1", []), "POST", "/api/v1/ts/mydb/write")
     end
 
