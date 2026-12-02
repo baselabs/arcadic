@@ -12,6 +12,10 @@ defmodule Arcadic.Test.GrpcRelay do
   @data 0
   @headers 1
   @reset 3
+  @settings 4
+  @ping 6
+  @goaway 7
+  @probe_ping "arcadict"
   @end_stream 1
 
   # Forward each HTTP/2 frame to the live server. Faults apply to one indexed
@@ -78,7 +82,9 @@ defmodule Arcadic.Test.GrpcRelay do
       server_buffer: <<>>,
       preface?: true,
       sent: 0,
-      received: 0
+      received: 0,
+      held: nil,
+      server_settings?: false
     }
 
     loop(state)
@@ -97,6 +103,18 @@ defmodule Arcadic.Test.GrpcRelay do
       {:tcp, ^server, data} ->
         state = %{state | server_buffer: state.server_buffer <> data}
         continue(forward_frames(state, :server), server)
+
+      :ping_client ->
+        case :gen_tcp.send(client, <<8::24, @ping, 0, 0::32, @probe_ping>>) do
+          :ok -> loop(state)
+          {:error, _} -> finish(state)
+        end
+
+      :release_trailers ->
+        case forward(%{state | held: nil}, client, state.held) do
+          {:ok, state} -> loop(state)
+          {:stop, state} -> finish(state)
+        end
 
       {:tcp_closed, _} ->
         finish(state)
@@ -156,6 +174,32 @@ defmodule Arcadic.Test.GrpcRelay do
     end
   end
 
+  defp frame(%{fault: :hold_trailers} = state, :server, {@headers, flags, _, _}, binary)
+       when (flags &&& @end_stream) == @end_stream do
+    send(state.observer, {state.tag, :holding_trailers, self()})
+    {:ok, %{state | held: binary}}
+  end
+
+  defp frame(%{fault: :reject_unprocessed} = state, :client, {@headers, _, _, _}, _binary) do
+    # The rejected stream was never forwarded to the live server.
+    if state.server_settings?,
+      do: send_goaway(state),
+      else: {:ok, %{state | fault: :send_goaway}}
+  end
+
+  defp frame(state, :server, {@settings, 0, 0, _}, binary)
+       when state.fault in [:reject_unprocessed, :send_goaway] do
+    case forward(%{state | server_settings?: true}, state.client, binary) do
+      {:ok, %{fault: :send_goaway} = state} -> send_goaway(state)
+      other -> other
+    end
+  end
+
+  defp frame(state, :client, {@ping, 1, 0, 8}, <<_::binary-size(9), @probe_ping>>) do
+    send(state.observer, {state.tag, :ping_ack})
+    {:ok, state}
+  end
+
   defp frame(%{fault: fault} = state, :server, {@headers, flags, id, _}, _binary)
        when fault in [:lost_reply, :missing_trailers] and (flags &&& @end_stream) == @end_stream do
     if fault == :missing_trailers do
@@ -172,10 +216,17 @@ defmodule Arcadic.Test.GrpcRelay do
     forward(state, state.client, binary)
   end
 
+  defp frame(%{fault: :send_goaway} = state, :client, _, _), do: {:ok, state}
+
   defp frame(state, :client, {type, _, id, length}, binary) do
     if type == @reset and id > 0, do: send(state.observer, {state.tag, :reset})
     state = if type == @data, do: %{state | sent: state.sent + length}, else: state
     forward(state, state.server, binary)
+  end
+
+  defp send_goaway(state) do
+    _ = :gen_tcp.send(state.client, <<8::24, @goaway, 0, 0::32, 0::32, 0::32>>)
+    {:stop, state}
   end
 
   defp forward(state, socket, binary) do

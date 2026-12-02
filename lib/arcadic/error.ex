@@ -31,6 +31,12 @@ defmodule Arcadic.Error do
   - `:already_exists` — a taken name or an unclassified gRPC conflict.
   - `:partial_commit` — the server reports that part of a gRPC write committed.
   - `:grpc_rejected` — a terminal gRPC status without a classified server exception.
+  - `:aborted`, `:failed_precondition`, and `:resource_exhausted` — gRPC rejection
+    statuses 10, 9, and 8 without a more specific known exception.
+  - `:cursor_buffer_exceeded` — a gRPC cursor exceeded its unread response budget.
+  - `:outcome_unknown` — a dispatched operation has an unconfirmed effect.
+    This reason is returned in `Arcadic.TransportError`, including when ArcadeDB
+    explicitly reports an unconfirmed transaction outcome.
   - `:timeout` — the server reported a timeout (`TimeoutException`).
   - `:not_leader` — the target node is not the cluster leader and could not forward
     the write (`ServerIsNotTheLeaderException`, HTTP 400). A managed-retry
@@ -164,7 +170,7 @@ defmodule Arcadic.Error do
       end
 
     case reason do
-      :outcome_unknown -> %TransportError{reason: reason}
+      reason when reason in [:outcome_unknown, :unavailable] -> %TransportError{reason: reason}
       _ -> %__MODULE__{reason: reason, batch_progress: progress}
     end
   end
@@ -185,6 +191,8 @@ defmodule Arcadic.Error do
     case Map.get(@exception_reasons, class) do
       :duplicate_key -> grpc_status_reason(status, :server_error)
       :concurrent_modification when status != 10 -> grpc_status_reason(status, :server_error)
+      :database_not_found when status == 14 -> :unavailable
+      :database_not_found when status != 5 -> grpc_status_reason(status, :server_error)
       nil -> grpc_status_reason(status, :server_error)
       reason -> reason
     end
@@ -202,16 +210,22 @@ defmodule Arcadic.Error do
   defp grpc_status_reason(_status, fallback), do: fallback
 
   @doc "Build an `Arcadic.Error` from an HTTP status and a decoded ArcadeDB error body."
-  @spec from_response(pos_integer(), map()) :: t()
+  @spec from_response(pos_integer(), map()) :: t() | TransportError.t()
   def from_response(status, body) when is_integer(status) and is_map(body) do
-    %__MODULE__{
-      reason: reason_for(status, body),
-      http_status: status,
-      exception: body["exception"],
-      message: body["error"],
-      detail: body["detail"],
-      batch_progress: batch_progress(body)
-    }
+    case reason_for(status, body) do
+      :outcome_unknown ->
+        %TransportError{reason: :outcome_unknown}
+
+      reason ->
+        %__MODULE__{
+          reason: reason,
+          http_status: status,
+          exception: body["exception"],
+          message: body["error"],
+          detail: body["detail"],
+          batch_progress: batch_progress(body)
+        }
+    end
   end
 
   defp batch_progress(%{

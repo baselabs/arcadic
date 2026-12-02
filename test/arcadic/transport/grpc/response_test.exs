@@ -25,6 +25,25 @@ if Code.ensure_loaded?(Protobuf) do
                Response.consume(response, :done)
     end
 
+    test "trailers-only OK is a complete empty response" do
+      response =
+        PingResponse
+        |> Response.new(:raw)
+        |> Response.consume({:status, 200})
+        |> Response.consume(
+          {:headers, [{"content-type", "application/grpc"}, {"grpc-status", "0"}]}
+        )
+
+      assert {:done, %Response{replies: []}} = Response.consume(response, :done)
+    end
+
+    test "a raw unary reply is decoded only after the owner delivers it" do
+      {:ok, frame} = Response.frame(%PingResponse{ok: true})
+      response = %{open(PingResponse) | arity: :raw}
+      assert %Response{replies: [raw]} = Response.consume(response, {:data, frame})
+      assert {:ok, %PingResponse{ok: true}} = Response.decode_reply(PingResponse, raw)
+    end
+
     test "gzip data is decoded without relaxing the message size limit" do
       response = open(PingResponse, [{"grpc-encoding", "gzip"}])
       compressed = :zlib.gzip(PingResponse.encode(%PingResponse{ok: true}))

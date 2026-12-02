@@ -561,13 +561,59 @@ if Code.ensure_loaded?(Protobuf) do
       assert [%{"n" => 5}] = sql_query!(c, "SELECT count(*) AS n FROM Doc")
     end
 
-    test "a slow cursor cannot block a pooled unary RPC and halting it sends RST_STREAM", %{
-      grpc: c
+    test "an empty cursor terminates without an error", %{grpc: conn} do
+      assert {:ok, cursor} =
+               Arcadic.query_stream(conn, "SELECT n FROM Doc WHERE n = -1", %{}, language: "sql")
+
+      assert Enum.to_list(cursor) == []
+    end
+
+    @tag timeout: 70_000
+    test "a paused cursor answers keepalives and drains after 46 seconds", %{grpc: conn} do
+      {relay, tag, url} = GrpcRelay.start(conn.base_url, {:hold_trailers, 1})
+      on_exit(fn -> GrpcRelay.close(relay) end)
+      owner = self()
+
+      consumer =
+        Task.async(fn ->
+          {:ok, cursor} =
+            Arcadic.query_stream(%{conn | base_url: url}, "SELECT n FROM Doc ORDER BY n", %{},
+              language: "sql",
+              chunk_size: 1
+            )
+
+          Enum.map(cursor, fn
+            %{"n" => 1} = row ->
+              send(owner, :cursor_paused)
+
+              receive do
+                :resume -> row
+              end
+
+            other ->
+              other
+          end)
+        end)
+
+      assert_receive :cursor_paused, 5_000
+      assert_receive {^tag, :holding_trailers, worker}, 5_000
+      send(worker, :ping_client)
+      assert_receive {^tag, :ping_ack}, 5_000
+      Process.sleep(46_000)
+      send(worker, :ping_client)
+      assert_receive {^tag, :ping_ack}, 5_000
+      send(worker, :release_trailers)
+      send(consumer.pid, :resume)
+      assert Enum.map(Task.await(consumer), & &1["n"]) == [1, 2, 3, 4, 5]
+    end
+
+    test "a paused cursor exceeding its buffer cancels while pooled unary calls continue", %{
+      grpc: conn
     } do
       pool = start_supervised!(ChannelPool)
-      {relay, tag, url} = GrpcRelay.start(c.base_url)
+      {relay, tag, url} = GrpcRelay.start(conn.base_url)
       on_exit(fn -> GrpcRelay.close(relay) end)
-      proxied = %{c | base_url: url}
+      proxied = %{conn | base_url: url}
 
       assert [%{"n" => 5}] = sql_query!(proxied, "SELECT count(*) AS n FROM Doc")
       assert [channel] = Map.values(:sys.get_state(pool))
@@ -580,26 +626,31 @@ if Code.ensure_loaded?(Protobuf) do
           {:ok, cursor} =
             Arcadic.query_stream(
               proxied,
-              "SELECT :payload AS payload FROM Doc",
+              "SELECT :payload AS payload FROM Doc ORDER BY n",
               %{"payload" => payload},
               language: "sql",
-              chunk_size: 1
+              chunk_size: 1,
+              max_buffer_bytes: 450_000
             )
 
-          cursor
-          |> Stream.each(fn row ->
-            send(owner, {:first_row, byte_size(row["payload"])})
+          Enum.reduce(cursor, 0, fn
+            %{"payload" => value}, 0 ->
+              send(owner, {:first_row, byte_size(value)})
 
-            receive do
-              :halt -> :ok
-            end
+              receive do
+                :resume -> 1
+              end
+
+            {:error, %Error{reason: :cursor_buffer_exceeded}} = error, 1 ->
+              error
           end)
-          |> Enum.take(1)
-          |> length()
         end)
 
       assert_receive {:first_row, bytes}, 10_000
       assert bytes == byte_size(payload)
+      assert_receive {^tag, :reset}, 5_000
+      assert_receive {^tag, :traffic, 2, _, received}, 5_000
+      assert received < 5 * byte_size(payload)
 
       assert {:ok, [%{"n" => 5}]} =
                Arcadic.query(proxied, "SELECT count(*) AS n FROM Doc", %{},
@@ -608,11 +659,20 @@ if Code.ensure_loaded?(Protobuf) do
                )
 
       assert [^channel] = Map.values(:sys.get_state(pool))
-      send(consumer.pid, :halt)
-      assert 1 = Task.await(consumer)
-      assert_receive {^tag, :reset}, 5_000
-      assert_receive {^tag, :traffic, 2, _, received}, 5_000
-      assert received < byte_size(payload) + 2 * 65_535
+      send(consumer.pid, :resume)
+      assert {:error, %Error{reason: :cursor_buffer_exceeded}} = Task.await(consumer)
+    end
+
+    test "a GOAWAY-unprocessed request reports not_sent and the next checkout reconnects", %{
+      grpc: conn
+    } do
+      start_supervised!(ChannelPool)
+      {relay, _tag, url} = GrpcRelay.start(conn.base_url, {:reject_unprocessed, 1})
+      on_exit(fn -> GrpcRelay.close(relay) end)
+      proxied = %{conn | base_url: url}
+
+      assert {:error, %TransportError{reason: :not_sent}} = Grpc.ready?(proxied)
+      assert {:ok, true} = Grpc.ready?(proxied)
     end
 
     test "both streamed ingest RPCs send a message larger than the flow-control windows", %{

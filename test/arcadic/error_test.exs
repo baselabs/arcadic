@@ -125,6 +125,27 @@ defmodule Arcadic.ErrorTest do
       assert %Error{reason: :grpc_rejected} = Error.from_grpc_status(13, [], nil)
     end
 
+    test "database unavailability and unknown outcomes retain their transport reasons" do
+      database = "com.arcadedb.exception.DatabaseNotAvailableException"
+
+      assert %TransportError{reason: :unavailable} =
+               Error.from_grpc_status(14, [{@class, database}], nil)
+
+      assert %Error{reason: :database_not_found} =
+               Error.from_grpc_status(5, [{@class, database}], nil)
+
+      for class <- [
+            "com.arcadedb.exception.TransactionOutcomeUnknownException",
+            "com.arcadedb.server.ha.raft.ReplicationDispatchedTimeoutException"
+          ] do
+        assert %TransportError{reason: :outcome_unknown} =
+                 Error.from_grpc_status(13, [{@class, class}], nil)
+
+        assert %TransportError{reason: :outcome_unknown} =
+                 Error.from_response(500, %{"exception" => class})
+      end
+    end
+
     test "partial commit takes precedence over a retryable class" do
       trailers = [{@class, "com.arcadedb.exception.ConcurrentModificationException"}]
 

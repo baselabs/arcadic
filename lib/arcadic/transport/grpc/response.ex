@@ -20,7 +20,8 @@ if Code.ensure_loaded?(Protobuf) do
       :terminal,
       :arity,
       frame: {:header, <<>>},
-      replies: []
+      replies: [],
+      buffered_bytes: 0
     ]
 
     def new(decoder, arity), do: %__MODULE__{decoder: decoder, arity: arity}
@@ -75,7 +76,7 @@ if Code.ensure_loaded?(Protobuf) do
         [] when phase == :initial ->
           response
 
-        ["0"] when phase == :trailing ->
+        ["0"] ->
           %{response | terminal: :ok}
 
         [value] ->
@@ -132,8 +133,9 @@ if Code.ensure_loaded?(Protobuf) do
       end
     end
 
-    defp decode_frames(%{arity: :one, replies: [_]}, data) when data != <<>>,
-      do: {:error, @unknown}
+    defp decode_frames(%{arity: arity, replies: [_]}, data)
+         when arity in [:one, :raw] and data != <<>>,
+         do: {:error, @unknown}
 
     defp decode_frames(%{frame: {:header, header}} = response, data) do
       need = 5 - byte_size(header)
@@ -163,13 +165,47 @@ if Code.ensure_loaded?(Protobuf) do
     defp decode_frames(%{frame: {:body, flag, need, acc}} = response, data) do
       <<part::binary-size(need), rest::binary>> = data
 
-      with {:ok, payload} <- unpack(flag, response.encoding, Enum.reverse(acc, [part])),
-           {:ok, message} <- decode(response.decoder, payload) do
-        response = %{response | frame: {:header, <<>>}, replies: [message | response.replies]}
-        decode_frames(response, rest)
+      frame = {flag, response.encoding, Enum.reverse(acc, [part])}
+
+      case save_reply(response, frame) do
+        %__MODULE__{} = response ->
+          decode_frames(%{response | frame: {:header, <<>>}}, rest)
+
+        {:error, _} = error ->
+          error
+      end
+    end
+
+    def decode_reply(decoder, {flag, encoding, data}) do
+      with {:ok, payload} <- unpack(flag, encoding, data),
+           {:ok, reply} <- decode(decoder, payload) do
+        {:ok, reply}
       else
         :error -> {:error, @unknown}
       end
+    end
+
+    defp save_reply(%{arity: :raw} = response, frame), do: %{response | replies: [frame]}
+
+    defp save_reply(%{arity: {:cursor, limit}} = response, frame) do
+      with {:ok, reply} <- decode_reply(response.decoder, frame) do
+        bytes = :erlang.external_size(reply) + 64
+
+        if response.buffered_bytes + bytes <= limit do
+          %{
+            response
+            | replies: [{reply, bytes} | response.replies],
+              buffered_bytes: response.buffered_bytes + bytes
+          }
+        else
+          {:error, %Error{reason: :cursor_buffer_exceeded}}
+        end
+      end
+    end
+
+    defp save_reply(response, frame) do
+      with {:ok, reply} <- decode_reply(response.decoder, frame),
+           do: %{response | replies: [reply | response.replies]}
     end
 
     defp decode(module, data) do

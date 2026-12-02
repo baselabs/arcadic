@@ -75,6 +75,36 @@ defmodule Arcadic.TransactionTest do
     assert_received {:call, "/api/v1/rollback/mydb", _, ["AS-tx1"]}
   end
 
+  test "a commit with an unknown server outcome sends neither rollback nor a retry" do
+    Req.Test.stub(__MODULE__, fn conn ->
+      send(self(), {:request, conn.request_path})
+
+      case conn.request_path do
+        "/api/v1/begin/mydb" ->
+          conn
+          |> Plug.Conn.put_resp_header("arcadedb-session-id", "AS-tx1")
+          |> Plug.Conn.send_resp(204, "")
+
+        "/api/v1/commit/mydb" ->
+          conn
+          |> Plug.Conn.put_status(500)
+          |> Req.Test.json(%{
+            "exception" => "com.arcadedb.exception.TransactionOutcomeUnknownException"
+          })
+
+        "/api/v1/rollback/mydb" ->
+          Plug.Conn.send_resp(conn, 204, "")
+      end
+    end)
+
+    assert {:error, %Arcadic.TransportError{reason: :outcome_unknown}} =
+             Transaction.transaction(conn(), fn _ -> :done end, retry: true)
+
+    assert_receive {:request, "/api/v1/begin/mydb"}
+    assert_receive {:request, "/api/v1/commit/mydb"}
+    refute_receive {:request, _}
+  end
+
   test "rollback/2 returns {:error, reason} without raising" do
     tx_stub()
 

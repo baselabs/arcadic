@@ -14,7 +14,7 @@ if Code.ensure_loaded?(Protobuf) do
     pool process, and a closed connection is replaced on the next checkout.
 
     Without a pool, each unary call has its own connection. Cursors and
-    client-streamed ingest open dedicated demand-read connections.
+    client-streamed ingest open dedicated connections.
     """
 
     use GenServer
@@ -22,7 +22,7 @@ if Code.ensure_loaded?(Protobuf) do
     alias Arcadic.Transport.Grpc.Connection
     alias Arcadic.TransportError
 
-    @unavailable %TransportError{reason: :unavailable}
+    @not_sent %TransportError{reason: :not_sent}
 
     @spec start_link(keyword()) :: GenServer.on_start()
     def start_link(opts) do
@@ -45,7 +45,7 @@ if Code.ensure_loaded?(Protobuf) do
                do: register(pool, endpoint, pid)
       end
     catch
-      :exit, _ -> {:error, @unavailable}
+      :exit, _ -> {:error, @not_sent}
     end
 
     @impl true
@@ -70,7 +70,7 @@ if Code.ensure_loaded?(Protobuf) do
 
     defp lookup(connections, endpoint) do
       with pid when is_pid(pid) <- Map.get(connections, endpoint),
-           true <- Process.alive?(pid) do
+           true <- Connection.writable?(pid) do
         {:ok, pid}
       else
         _ -> :connect
@@ -89,7 +89,7 @@ if Code.ensure_loaded?(Protobuf) do
     catch
       :exit, _ ->
         Connection.close(pid)
-        {:error, @unavailable}
+        {:error, @not_sent}
     end
   end
 end

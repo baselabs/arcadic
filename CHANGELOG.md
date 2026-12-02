@@ -25,6 +25,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - HTTP and gRPC return `:already_exists` for taken names. HTTP matches known
   exception class names exactly.
 
+- For gRPC status 3, a known parse exception returns `:parse_error`. A deadline
+  with an unconfirmed outcome (status 4) returns `:outcome_unknown`, and a
+  classified server timeout returns `:timeout` as a server error. Other
+  changes are 5 (`:database_not_found` for a matching class), 6 (`:already_exists` or `:duplicate_key`),
+  8 (`:resource_exhausted`), 9 (`:failed_precondition` or a known cause),
+  10 (`:aborted` or a known concurrency conflict), 13 (classless
+  `:grpc_rejected`), and 14 (classified database unavailability or classless
+  `:grpc_rejected`). Other unmapped statuses return `:grpc_rejected` without
+  an exception class. Previously status 4 was a transport `:timeout`, status 14
+  was `:unavailable`, and otherwise unhandled statuses were `:grpc_error`.
+- A gRPC cursor answers keepalives while its consumer pauses. The unread
+  buffer defaults to 16 MiB and can be set per call with `:max_buffer_bytes`.
+  Exceeding the budget cancels the cursor and returns `:cursor_buffer_exceeded`.
+
 See [Upgrade the gRPC transport](documentation/how-to/upgrade-grpc.md).
 
 ### Fixed

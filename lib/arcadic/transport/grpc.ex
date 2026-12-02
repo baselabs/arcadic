@@ -34,8 +34,11 @@ if Code.ensure_loaded?(Protobuf) do
 
     ## Cursors, ingest, and pooling
 
-    A cursor opens a connection on its first pull and reads one HTTP/2 receive
-    at a time. An early halt cancels the RPC and closes the connection. Connect
+    A cursor opens a dedicated connection on its first pull. Its owner handles
+    HTTP/2 keepalives even while the consumer pauses. Unread decoded batches
+    have a 16 MiB default budget, configurable with `:max_buffer_bytes`.
+    Exceeding it cancels the RPC and returns `:cursor_buffer_exceeded` on the next
+    pull. An early halt also cancels the RPC and closes the connection. Connect
     failures raise at enumeration. A failure after dispatch yields an error
     element. Client-streamed ingest also uses a dedicated connection and
     writes within both HTTP/2 send windows.
@@ -228,6 +231,11 @@ if Code.ensure_loaded?(Protobuf) do
     @impl true
     def query_stream(%Conn{} = conn, %{statement: stmt, params: params, language: lang}, opts) do
       batch = Keyword.get(opts, :chunk_size, 100)
+      limit = Keyword.get(opts, :max_buffer_bytes, 16 * 1024 * 1024)
+
+      unless is_integer(limit) and limit > 0 do
+        raise ArgumentError, ":max_buffer_bytes must be a positive integer"
+      end
 
       with :ok <- valid_statement(stmt),
            {:ok, encoded} <- safe_encode_params(params) do
@@ -242,7 +250,8 @@ if Code.ensure_loaded?(Protobuf) do
           transaction: transaction_context(conn)
         }
 
-        messages = Client.cursor(conn, :stream_query, req, rpcopts(conn, opts))
+        rpc_opts = Keyword.put(rpcopts(conn, opts), :max_buffer_bytes, limit)
+        messages = Client.cursor(conn, :stream_query, req, rpc_opts)
 
         {:ok,
          Stream.flat_map(messages, fn

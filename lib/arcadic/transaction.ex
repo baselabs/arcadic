@@ -82,7 +82,7 @@ defmodule Arcadic.Transaction do
   # begin/commit-phase failure where a commit-phase :timeout is post-commit-ambiguous → the commit
   # set excludes it. On exhaustion the captured `on_exhaust` closure re-raises (raised path,
   # preserving today's reraise) or returns (returned path). A non-retriable raise propagates
-  # immediately from attempt_once; rollback/2 aborts and TransportError never match the retriable sets.
+  # immediately from attempt_once. The only retriable transport verdict is :not_sent.
   defp run_with_retry(conn, fun, opts, retry, attempt) do
     case attempt_once(conn, fun, opts) do
       {:done, result} ->
@@ -102,6 +102,9 @@ defmodule Arcadic.Transaction do
   # Implicit try: the case is the function body; rescue catches a pre-commit raise from dispatch.
   defp attempt_once(conn, fun, opts) do
     case dispatch(conn, fun, opts) do
+      {:error, %TransportError{reason: :not_sent}} = err ->
+        {:retriable, :not_sent, fn -> err end}
+
       {:error, %Error{reason: r}} = err when r in @retriable_commit ->
         {:retriable, r, fn -> err end}
 
@@ -114,6 +117,13 @@ defmodule Arcadic.Transaction do
 
       if e.reason in @retriable_precommit,
         do: {:retriable, e.reason, fn -> reraise e, st end},
+        else: reraise(e, st)
+
+    e in Arcadic.TransportError ->
+      st = __STACKTRACE__
+
+      if e.reason == :not_sent,
+        do: {:retriable, :not_sent, fn -> reraise(e, st) end},
         else: reraise(e, st)
   end
 
@@ -216,7 +226,7 @@ defmodule Arcadic.Transaction do
         {:ok, %{host_conn | session_id: session_id}}
 
       {:error, %TransportError{reason: reason}}
-      when reason in [:econnrefused, :nxdomain] and rest != [] ->
+      when reason in [:econnrefused, :nxdomain, :not_sent] and rest != [] ->
         begin_pinned(conn, rest, opts)
 
       {:error, %Error{reason: :not_leader}} when rest != [] ->

@@ -38,6 +38,7 @@ if Code.ensure_loaded?(Protobuf) do
     }
     @connect_timeout 15_000
     @stream_receive_window 65_535
+    @send_timeout 15_000
     @default_unary_timeout 10_000
     @transient_connect [:closed, :econnrefused, :econnreset, :enetunreach, :ehostunreach]
     @unknown %TransportError{reason: :outcome_unknown}
@@ -105,9 +106,9 @@ if Code.ensure_loaded?(Protobuf) do
 
     def connect(endpoint, mode, deadline), do: connect(endpoint, mode, deadline, 1)
 
-    defp connect({scheme, host, port, trust} = endpoint, mode, deadline, retries) do
+    defp connect({scheme, host, port, trust} = endpoint, kind, deadline, retries) do
       timeout = min(remaining(deadline), @connect_timeout)
-      transport = [timeout: timeout, send_timeout: timeout, send_timeout_close: true]
+      transport = [timeout: timeout, send_timeout: @send_timeout, send_timeout_close: true]
 
       transport =
         if scheme == :https,
@@ -118,14 +119,14 @@ if Code.ensure_loaded?(Protobuf) do
         {:error, %TransportError{reason: :timeout}}
       else
         opts = [
-          mode: mode,
+          mode: :active,
           hostname: host,
           transport_opts: transport,
           client_settings: [enable_push: false]
         ]
 
         opts =
-          if mode == :passive do
+          if kind == :dedicated do
             opts
             |> Keyword.put(:connection_window_size, @stream_receive_window)
             |> Keyword.put(:receive_window_update_threshold, div(@stream_receive_window, 2))
@@ -144,7 +145,7 @@ if Code.ensure_loaded?(Protobuf) do
           {:error, %Mint.TransportError{reason: reason}}
           when retries > 0 and reason in @transient_connect ->
             Process.sleep(min(25, remaining(deadline)))
-            connect(endpoint, mode, deadline, retries - 1)
+            connect(endpoint, kind, deadline, retries - 1)
 
           {:error, _} ->
             {:error, %TransportError{reason: :connect_failed}}
@@ -172,8 +173,15 @@ if Code.ensure_loaded?(Protobuf) do
               else: [{"grpc-timeout", grpc_timeout(timeout)} | headers]
 
           case HTTP2.request(socket, "POST", path, headers ++ Enum.to_list(metadata), :stream) do
-            {:ok, socket, ref} -> {:ok, socket, ref}
-            {:error, socket, reason} -> {:error, retire_on_send_failure(socket, reason), @unknown}
+            {:ok, socket, ref} ->
+              {:ok, socket, ref}
+
+            {:error, socket, %Mint.HTTPError{reason: reason}}
+            when reason in [:closed, :closed_for_writing, :too_many_concurrent_requests] ->
+              {:error, socket, %TransportError{reason: :not_sent}}
+
+            {:error, socket, reason} ->
+              {:error, retire_on_send_failure(socket, reason), @unknown}
           end
       end
     end

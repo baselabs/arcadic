@@ -12,7 +12,12 @@ defmodule Arcadic.TransportError do
   `:cursor_open`, or `:cursor_already_open`. A server-reported failure
   uses `Arcadic.Error`.
 
-  gRPC reports `:outcome_unknown` when a request may have reached the server
+  gRPC reports `:not_sent` if the connection could not open the request or
+  the peer explicitly proves it did not process the stream. An opt-in
+  managed transaction retry may retry this verdict.
+
+  HTTP and gRPC report `:outcome_unknown` for an explicitly unconfirmed server
+  outcome. gRPC also reports it when a request may have reached the server
   and its reply is lost, oversized, or otherwise invalid. The operation may
   have taken effect. Reconcile its state before repeating it.
   """
