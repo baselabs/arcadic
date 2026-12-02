@@ -131,6 +131,9 @@ if Code.ensure_loaded?(Protobuf) do
     end
 
     @impl true
+    def handle_cast(_message, state), do: {:noreply, state}
+
+    @impl true
     def handle_info({:expire, ref}, state) do
       case Map.fetch(state.requests, ref) do
         {:ok, request} ->
