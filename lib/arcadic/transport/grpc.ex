@@ -1352,7 +1352,7 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
       coefficient =
         case bytes do
           <<>> -> scalar
-          <<value::signed-size(size)>> -> value
+          <<value::signed-size(^size)>> -> value
         end
 
       sign = if coefficient < 0, do: -1, else: 1
