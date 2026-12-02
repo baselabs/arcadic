@@ -214,7 +214,9 @@ if Code.ensure_loaded?(Protobuf) do
         language: "cypher"
       )
 
-      Arcadic.command!(h, "UPDATE RowPerson SET address = {'city': 'Turin'}", %{}, language: "sql")
+      Arcadic.command!(h, "UPDATE RowPerson SET address = {'city': 'Turin'}", %{},
+        language: "sql"
+      )
 
       statements = [
         {"cypher", "MATCH (p:RowPerson) RETURN p"},
