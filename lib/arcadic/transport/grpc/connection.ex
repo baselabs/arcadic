@@ -12,6 +12,8 @@ if Code.ensure_loaded?(Protobuf) do
     alias Mint.HTTP2
 
     @unknown %TransportError{reason: :outcome_unknown}
+    @timer_limit 4_294_967_295
+    @send_chunk_bytes 16_384
 
     def start(endpoint, deadline, owner),
       do: GenServer.start(__MODULE__, {endpoint, deadline, owner})
@@ -29,7 +31,14 @@ if Code.ensure_loaded?(Protobuf) do
     end
 
     def request(pid, rpc, metadata, frame, deadline) do
-      GenServer.call(pid, {:request, rpc, metadata, frame, deadline}, :infinity)
+      case Client.remaining(deadline) do
+        0 ->
+          {:error, %TransportError{reason: :timeout}}
+
+        timeout ->
+          timeout = if timeout > @timer_limit, do: :infinity, else: timeout
+          GenServer.call(pid, {:request, rpc, metadata, frame, deadline}, timeout)
+      end
     catch
       :exit, _ -> {:error, @unknown}
     end
@@ -66,10 +75,16 @@ if Code.ensure_loaded?(Protobuf) do
 
           state = %{state | socket: socket}
           state = put_in(state.requests[ref], request)
-          {:noreply, pump(state, ref, request)}
+          state |> pump(ref, request) |> continue()
 
         {:error, socket, error} ->
-          {:reply, {:error, error}, %{state | socket: socket}}
+          state = %{state | socket: socket}
+
+          if HTTP2.open?(socket, :read) do
+            {:reply, {:error, error}, state}
+          else
+            {:stop, :normal, {:error, error}, reject_pending(state)}
+          end
       end
     end
 
@@ -78,7 +93,7 @@ if Code.ensure_loaded?(Protobuf) do
       case Map.fetch(state.requests, ref) do
         {:ok, request} ->
           if Client.remaining(request.deadline) == 0 do
-            {:noreply, cancel_request(state, ref, {:error, @unknown})}
+            continue(cancel_request(state, ref, {:error, @unknown}))
           else
             {:noreply, put_in(state.requests[ref].timer, start_timer(request.deadline, ref))}
           end
@@ -93,7 +108,7 @@ if Code.ensure_loaded?(Protobuf) do
 
     def handle_info({:DOWN, monitor, :process, _pid, _}, state) do
       case Enum.find(state.requests, fn {_ref, request} -> request.monitor == monitor end) do
-        {ref, _} -> {:noreply, cancel_request(state, ref, {:error, @unknown})}
+        {ref, _} -> continue(cancel_request(state, ref, {:error, @unknown}))
         nil -> {:noreply, state}
       end
     end
@@ -103,13 +118,9 @@ if Code.ensure_loaded?(Protobuf) do
         {:ok, socket, events} ->
           state = Enum.reduce(events, %{state | socket: socket}, &consume/2)
 
-          if HTTP2.open?(state.socket, :read) and
-               (HTTP2.open?(state.socket, :write) or map_size(state.requests) > 0) do
-            {:noreply,
-             Enum.reduce(state.requests, state, fn {ref, req}, acc -> pump(acc, ref, req) end)}
-          else
-            {:stop, :normal, reject_pending(state)}
-          end
+          state.requests
+          |> Enum.reduce(state, fn {ref, request}, state -> pump(state, ref, request) end)
+          |> continue()
 
         {:error, socket, _error, events} ->
           state = Enum.reduce(events, %{state | socket: socket}, &consume/2)
@@ -131,16 +142,25 @@ if Code.ensure_loaded?(Protobuf) do
       Enum.reduce([:state, :message, :reason, :log], status, &Map.replace(&2, &1, :redacted))
     end
 
+    defp continue(state) do
+      if HTTP2.open?(state.socket, :read) and
+           (HTTP2.open?(state.socket, :write) or map_size(state.requests) > 0) do
+        {:noreply, state}
+      else
+        {:stop, :normal, reject_pending(state)}
+      end
+    end
+
     defp start_timer(:infinity, _ref), do: nil
 
     defp start_timer(deadline, ref) do
-      Process.send_after(self(), {:expire, ref}, min(Client.remaining(deadline), 4_294_967_295))
+      Process.send_after(self(), {:expire, ref}, min(Client.remaining(deadline), @timer_limit))
     end
 
     defp pump(state, _ref, %{frame: :sent}), do: state
 
     defp pump(state, ref, request) do
-      if Client.remaining(request.deadline) == 0 do
+      if Client.remaining(request.deadline) == 0 or not HTTP2.open?(state.socket, :write) do
         cancel_request(state, ref, {:error, @unknown})
       else
         do_pump(state, ref, request)
@@ -159,7 +179,8 @@ if Code.ensure_loaded?(Protobuf) do
     end
 
     defp do_pump(state, ref, request) do
-      size = min(byte_size(request.frame), Client.send_size(state.socket, ref))
+      size =
+        min(byte_size(request.frame), min(@send_chunk_bytes, Client.send_size(state.socket, ref)))
 
       if size == 0 do
         state
@@ -188,8 +209,15 @@ if Code.ensure_loaded?(Protobuf) do
 
     defp consume(state, ref, event) do
       case Map.fetch(state.requests, ref) do
-        :error -> state
-        {:ok, request} -> consume_response(state, ref, request, event)
+        :error ->
+          state
+
+        {:ok, request} ->
+          if Client.remaining(request.deadline) == 0 do
+            cancel_request(state, ref, {:error, @unknown})
+          else
+            consume_response(state, ref, request, event)
+          end
       end
     end
 

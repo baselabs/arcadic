@@ -167,11 +167,12 @@ defmodule Arcadic.Transaction do
         result = fun.(tx)
 
         case commit(tx) do
-          # A commit-phase failure leaves the session open server-side until reaping — roll it
-          # back best-effort (safe_rollback never masks the original error) so the session
-          # unwinds exactly like every other failure path in this function.
           :ok ->
             {:ok, result}
+
+          # A dispatch without a confirmed outcome may already have committed.
+          {:error, %TransportError{reason: :outcome_unknown}} = error ->
+            error
 
           {:error, error} ->
             _ = safe_rollback(tx)

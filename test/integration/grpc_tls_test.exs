@@ -100,6 +100,29 @@ if Code.ensure_loaded?(Protobuf) do
       assert {:error, %Arcadic.TransportError{}} = read.(cacertfile: bad_ca)
     end
 
+    test "a reachable listener with the right CA and wrong hostname is rejected", %{
+      url: url,
+      ca: ca,
+      pass: pass
+    } do
+      connect = fn address ->
+        Conn.new(address, "probe",
+          transport: Grpc,
+          auth: {"root", pass},
+          transport_options: [cacertfile: ca]
+        )
+      end
+
+      assert {:ok, true} = Grpc.ready?(connect.(url))
+      uri = URI.parse(url)
+      assert {:ok, socket} = :gen_tcp.connect({127, 0, 0, 2}, uri.port, [active: false], 2_000)
+      :gen_tcp.close(socket)
+      wrong = URI.to_string(%{uri | host: "127.0.0.2"})
+
+      assert {:error, %Arcadic.TransportError{reason: :connect_failed}} =
+               Grpc.ready?(connect.(wrong))
+    end
+
     test "grpcs:// with the default OS trust store fails closed against a private CA", %{
       url: url,
       ca: ca,

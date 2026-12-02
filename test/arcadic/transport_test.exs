@@ -5,6 +5,10 @@
 defmodule Arcadic.TransportTest do
   use ExUnit.Case, async: true
 
+  test "the gRPC transport follows the Protobuf dependency gate" do
+    assert Code.ensure_loaded?(Arcadic.Transport.Grpc) == Code.ensure_loaded?(Protobuf)
+  end
+
   test "declares the transport seam callbacks" do
     callbacks = Arcadic.Transport.behaviour_info(:callbacks)
 

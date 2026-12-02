@@ -115,11 +115,14 @@ defmodule Arcadic.Error do
           batch_progress: batch_progress() | nil
         }
 
+  alias Arcadic.TransportError
+
   @duplicate_class "com.arcadedb.exception.DuplicatedKeyException"
 
   @exception_reasons %{
     "com.arcadedb.exception.QueryNotIdempotentException" => :not_idempotent,
     "com.arcadedb.exception.CommandParsingException" => :parse_error,
+    "com.arcadedb.exception.CommandSQLParsingException" => :parse_error,
     "com.arcadedb.exception.ParsingException" => :parse_error,
     "com.arcadedb.query.sql.parser.ParseException" => :parse_error,
     "com.arcadedb.graphql.parser.ParseException" => :parse_error,
@@ -130,6 +133,8 @@ defmodule Arcadic.Error do
     "com.arcadedb.exception.DatabaseNotAvailableException" => :database_not_found,
     "com.arcadedb.exception.DatabaseNotFoundException" => :database_not_found,
     "com.arcadedb.exception.TransactionException" => :transaction_error,
+    "com.arcadedb.exception.TransactionOutcomeUnknownException" => :outcome_unknown,
+    "com.arcadedb.server.ha.raft.ReplicationDispatchedTimeoutException" => :outcome_unknown,
     "com.arcadedb.exception.ConcurrentModificationException" => :concurrent_modification,
     "com.arcadedb.exception.NeedRetryException" => :concurrent_modification,
     "com.arcadedb.exception.LockTimeoutException" => :concurrent_modification,
@@ -137,13 +142,16 @@ defmodule Arcadic.Error do
     "com.arcadedb.exception.AlreadyExistsException" => :already_exists,
     "com.arcadedb.exception.TypeAlreadyExistsException" => :already_exists,
     "com.arcadedb.server.DatabaseAlreadyExistsException" => :already_exists,
+    "com.arcadedb.server.ServerControlPlane$AlreadyExistsException" => :already_exists,
     "com.arcadedb.server.security.UserAlreadyExistsException" => :already_exists,
     "com.arcadedb.exception.TimeoutException" => :timeout,
+    "com.arcadedb.exception.PartialResultTimeoutException" => :timeout,
     "com.arcadedb.network.binary.ServerIsNotTheLeaderException" => :not_leader
   }
 
   @doc false
-  @spec from_grpc_status(1..16, [{String.t(), String.t()}], batch_progress() | nil) :: t()
+  @spec from_grpc_status(1..16, [{String.t(), String.t()}], batch_progress() | nil) ::
+          t() | TransportError.t()
   def from_grpc_status(status, trailers, progress) do
     classes = for {"arcadedb-exception-class", class} <- trailers, do: class
 
@@ -155,7 +163,10 @@ defmodule Arcadic.Error do
         grpc_reason(status, classes, trailers)
       end
 
-    %__MODULE__{reason: reason, batch_progress: progress}
+    case reason do
+      :outcome_unknown -> %TransportError{reason: reason}
+      _ -> %__MODULE__{reason: reason, batch_progress: progress}
+    end
   end
 
   defp grpc_reason(6, [@duplicate_class], trailers) do
@@ -170,7 +181,7 @@ defmodule Arcadic.Error do
   defp grpc_reason(16, _classes, _trailers), do: :unauthorized
   defp grpc_reason(7, _classes, _trailers), do: :forbidden
 
-  defp grpc_reason(status, [class], _trailers) do
+  defp grpc_reason(status, [class], _trailers) when byte_size(class) > 0 do
     case Map.get(@exception_reasons, class) do
       :duplicate_key -> grpc_status_reason(status, :server_error)
       :concurrent_modification when status != 10 -> grpc_status_reason(status, :server_error)
@@ -182,6 +193,7 @@ defmodule Arcadic.Error do
   defp grpc_reason(status, _classes, _trailers),
     do: grpc_status_reason(status, :grpc_rejected)
 
+  defp grpc_status_reason(4, :grpc_rejected), do: :outcome_unknown
   defp grpc_status_reason(3, _fallback), do: :invalid_statement
   defp grpc_status_reason(5, _fallback), do: :not_found
   defp grpc_status_reason(8, _fallback), do: :resource_exhausted

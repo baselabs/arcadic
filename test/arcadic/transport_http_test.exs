@@ -283,7 +283,10 @@ defmodule Arcadic.Transport.HTTPTest do
       Req.Test.stub(__MODULE__, fn c ->
         c
         |> Plug.Conn.put_status(500)
-        |> Req.Test.json(%{"error" => "boom", "exception" => "com.x.TransactionException"})
+        |> Req.Test.json(%{
+          "error" => "boom",
+          "exception" => "com.arcadedb.exception.TransactionException"
+        })
       end)
 
       assert {:error, %Error{reason: :transaction_error}} =

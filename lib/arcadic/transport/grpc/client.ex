@@ -37,6 +37,7 @@ if Code.ensure_loaded?(Protobuf) do
       ping: {@admin_service <> "Ping", Proto.PingResponse}
     }
     @connect_timeout 15_000
+    @stream_receive_window 65_535
     @default_unary_timeout 10_000
     @transient_connect [:closed, :econnrefused, :econnreset, :enetunreach, :ehostunreach]
     @unknown %TransportError{reason: :outcome_unknown}
@@ -106,7 +107,7 @@ if Code.ensure_loaded?(Protobuf) do
 
     defp connect({scheme, host, port, trust} = endpoint, mode, deadline, retries) do
       timeout = min(remaining(deadline), @connect_timeout)
-      transport = [timeout: timeout, send_timeout: @connect_timeout]
+      transport = [timeout: timeout, send_timeout: timeout, send_timeout_close: true]
 
       transport =
         if scheme == :https,
@@ -116,7 +117,25 @@ if Code.ensure_loaded?(Protobuf) do
       if timeout == 0 do
         {:error, %TransportError{reason: :timeout}}
       else
-        opts = [mode: mode, hostname: host, transport_opts: transport]
+        opts = [
+          mode: mode,
+          hostname: host,
+          transport_opts: transport,
+          client_settings: [enable_push: false]
+        ]
+
+        opts =
+          if mode == :passive do
+            opts
+            |> Keyword.put(:connection_window_size, @stream_receive_window)
+            |> Keyword.put(:receive_window_update_threshold, div(@stream_receive_window, 2))
+            |> Keyword.put(:client_settings,
+              enable_push: false,
+              initial_window_size: @stream_receive_window
+            )
+          else
+            opts
+          end
 
         case HTTP2.connect(scheme, host, port, opts) do
           {:ok, socket} ->
@@ -154,7 +173,7 @@ if Code.ensure_loaded?(Protobuf) do
 
           case HTTP2.request(socket, "POST", path, headers ++ Enum.to_list(metadata), :stream) do
             {:ok, socket, ref} -> {:ok, socket, ref}
-            {:error, socket, _} -> {:error, socket, @unknown}
+            {:error, socket, reason} -> {:error, retire_on_send_failure(socket, reason), @unknown}
           end
       end
     end
@@ -162,7 +181,7 @@ if Code.ensure_loaded?(Protobuf) do
     def send_chunk(socket, ref, data) do
       case HTTP2.stream_request_body(socket, ref, data) do
         {:ok, socket} -> {:ok, socket}
-        {:error, socket, _} -> {:error, socket, @unknown}
+        {:error, socket, reason} -> {:error, retire_on_send_failure(socket, reason), @unknown}
       end
     end
 
@@ -179,9 +198,17 @@ if Code.ensure_loaded?(Protobuf) do
     def cancel(socket, ref) do
       case HTTP2.cancel_request(socket, ref) do
         {:ok, socket} -> socket
-        {:error, socket, _} -> socket
+        {:error, socket, reason} -> retire_on_send_failure(socket, reason)
       end
     end
+
+    # A transport write failure can leave a partial HTTP/2 frame on the wire.
+    defp retire_on_send_failure(socket, %Mint.TransportError{}) do
+      {:ok, socket} = HTTP2.close(socket)
+      socket
+    end
+
+    defp retire_on_send_failure(socket, _error), do: socket
 
     def deadline(:infinity), do: :infinity
     def deadline(timeout), do: System.monotonic_time(:millisecond) + timeout

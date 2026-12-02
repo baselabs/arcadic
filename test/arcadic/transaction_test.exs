@@ -231,7 +231,10 @@ defmodule Arcadic.TransactionTest do
 
             c
             |> Plug.Conn.put_status(400)
-            |> Req.Test.json(%{"error" => "x", "exception" => "com.x.CommandParsingException"})
+            |> Req.Test.json(%{
+              "error" => "x",
+              "exception" => "com.arcadedb.exception.CommandParsingException"
+            })
 
           true ->
             Req.Test.json(c, %{"result" => []})
@@ -488,7 +491,10 @@ defmodule Arcadic.TransactionTest do
 
             c
             |> Plug.Conn.put_status(400)
-            |> Req.Test.json(%{"error" => "x", "exception" => "com.x.CommandParsingException"})
+            |> Req.Test.json(%{
+              "error" => "x",
+              "exception" => "com.arcadedb.exception.CommandParsingException"
+            })
 
           String.contains?(c.request_path, "/rollback/") ->
             Plug.Conn.send_resp(c, 204, "")
@@ -662,7 +668,10 @@ defmodule Arcadic.TransactionTest do
         if c.host == "h1.invalid" and String.contains?(c.request_path, "/begin/") do
           c
           |> Plug.Conn.put_status(400)
-          |> Req.Test.json(%{"error" => "x", "exception" => "com.x.CommandParsingException"})
+          |> Req.Test.json(%{
+            "error" => "x",
+            "exception" => "com.arcadedb.exception.CommandParsingException"
+          })
         else
           Req.Test.json(c, %{"result" => [%{"host" => c.host}]})
         end

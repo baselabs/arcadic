@@ -19,7 +19,20 @@ if Code.ensure_loaded?(Protobuf) do
     use ExUnit.Case, async: false
     @moduletag :integration_grpc
 
-    alias Arcadic.{Conn, Error, Security, Server}
+    alias Arcadic.{
+      Bulk,
+      Conn,
+      Error,
+      Ingest,
+      Security,
+      Server,
+      Transaction,
+      TransportError,
+      Trigger
+    }
+
+    alias Arcadic.Migrator.Lease
+    alias Arcadic.Test.GrpcRelay
     alias Arcadic.Transport.Grpc
     alias Arcadic.Transport.Grpc.ChannelPool
 
@@ -49,7 +62,7 @@ if Code.ensure_loaded?(Protobuf) do
       on_exit(fn -> Server.drop_database(http, db) end)
 
       grpc = Conn.new(grpc_url, db, auth: {"root", pass}, transport: Grpc)
-      {:ok, grpc: grpc}
+      {:ok, grpc: grpc, http: http}
     end
 
     test "execute :read returns typed rows (int + string decoded)", %{grpc: c} do
@@ -353,6 +366,373 @@ if Code.ensure_loaded?(Protobuf) do
                  language: "sql"
                )
     end
+
+    test "a duplicate INSERT returns a value-free unique-index error", %{grpc: c} do
+      unique_type!(c, "StatementUnique")
+      value = "statement-duplicate"
+      assert {:ok, _} = unique_insert(c, "StatementUnique", value)
+
+      assert {:error, error} = unique_insert(c, "StatementUnique", value)
+      assert error == %Error{reason: :duplicate_key}
+    end
+
+    test "a staged INSERT conflicts at commit after another connection takes the key", %{grpc: c} do
+      unique_type!(c, "CommitUnique")
+      value = "commit-duplicate"
+      assert {:ok, tx} = Transaction.begin(c)
+      assert {:ok, _} = unique_insert(tx, "CommitUnique", value)
+      assert {:ok, _} = unique_insert(c, "CommitUnique", value)
+
+      assert {:error, error} = Transaction.commit(tx)
+      assert error == %Error{reason: :duplicate_key}
+      assert [%{"n" => 1}] = sql_query!(c, "SELECT count(*) AS n FROM CommitUnique")
+    end
+
+    test "an after-read trigger can return a taken name from commit", %{grpc: c} do
+      unique_type!(c, "ListenerUnique")
+      assert :ok = create_type!(c, "TakenByListener")
+      value = "listener-duplicate"
+      assert {:ok, tx} = Transaction.begin(c)
+      assert {:ok, _} = unique_insert(tx, "ListenerUnique", value)
+      assert {:ok, _} = unique_insert(c, "ListenerUnique", value)
+
+      assert :ok =
+               Trigger.create(c, "listener_name_conflict", "ListenerUnique",
+                 timing: :after,
+                 event: :read,
+                 execute: {:sql, "CREATE DOCUMENT TYPE TakenByListener"}
+               )
+
+      assert {:error, error} = Transaction.commit(tx)
+      assert error == %Error{reason: :already_exists}
+      assert :ok = Trigger.drop(c, "listener_name_conflict")
+      assert [%{"n" => 1}] = sql_query!(c, "SELECT count(*) AS n FROM ListenerUnique")
+    end
+
+    test "taken schema names are classified consistently over HTTP and gRPC", %{grpc: c, http: h} do
+      ddl = "CREATE DOCUMENT TYPE TakenSchema"
+      assert {:ok, _} = Arcadic.command(c, ddl, %{}, language: "sql")
+      assert {:error, error} = Arcadic.command(c, ddl, %{}, language: "sql")
+      assert error == %Error{reason: :already_exists}
+
+      assert {:error, %Error{http_status: 409, reason: :already_exists}} =
+               Arcadic.command(h, ddl, %{}, language: "sql")
+    end
+
+    test "admin database-name conflicts map to already_exists", %{grpc: c} do
+      assert {:error, error} = Server.create_database(c, c.database)
+      assert error == %Error{reason: :already_exists}
+      assert {:ok, true} = Server.database_exists?(c, c.database)
+    end
+
+    test "production concealment retains the class without values in errors or telemetry", %{
+      grpc: c,
+      http: h
+    } do
+      key = "arcadedb.server.mode"
+      old_mode = server_mode!(h, key)
+      unique_type!(c, "ProductionUnique")
+      value = "production-duplicate"
+      assert {:ok, _} = unique_insert(c, "ProductionUnique", value)
+
+      event = [:arcadic, :command, :stop]
+      handler = {__MODULE__, make_ref()}
+
+      :ok =
+        :telemetry.attach(
+          handler,
+          event,
+          fn _event, _measurements, metadata, pid -> send(pid, {:command_stop, metadata}) end,
+          self()
+        )
+
+      try do
+        assert :ok = Server.set_server_setting(h, key, "production")
+        assert server_mode!(h, key) == "production"
+        assert {:error, error} = unique_insert(c, "ProductionUnique", value)
+        assert error == %Error{reason: :duplicate_key}
+        assert_receive {:command_stop, %{reason: :duplicate_key} = metadata}
+        assert Map.keys(metadata) -- Arcadic.Telemetry.allowed_meta_keys() == []
+        refute inspect(metadata) =~ value
+        refute inspect(metadata) =~ c.database
+      after
+        :telemetry.detach(handler)
+        Server.set_server_setting!(h, key, old_mode)
+      end
+    end
+
+    test "first migration lease acquisitions against gRPC have one winner", %{grpc: c} do
+      test = self()
+
+      tasks =
+        for _ <- 1..4 do
+          Task.async(fn ->
+            receive do
+              :acquire -> send(test, {:lease_result, Lease.start(c, 30_000)})
+            end
+
+            receive do
+              :finish -> :ok
+            end
+          end)
+        end
+
+      Enum.each(tasks, &send(&1.pid, :acquire))
+
+      results =
+        for _ <- tasks do
+          assert_receive {:lease_result, result}, 15_000
+          result
+        end
+
+      assert [{:ok, winner}] = Enum.filter(results, &match?({:ok, _}, &1))
+
+      assert 3 ==
+               Enum.count(results, fn result ->
+                 match?({:error, {:shutdown, %Error{reason: :migration_locked}}}, result)
+               end)
+
+      assert :ok = Lease.release(winner)
+      Enum.each(tasks, &send(&1.pid, :finish))
+      Enum.each(tasks, &Task.await/1)
+    end
+
+    test "a lost commit reply stays outcome_unknown and a managed retry does not replay it", %{
+      grpc: c
+    } do
+      assert :ok = create_type!(c, "LostCommit")
+      {relay, tag, url} = GrpcRelay.start(c.base_url, {:lost_reply, 3})
+      on_exit(fn -> GrpcRelay.close(relay) end)
+      owner = self()
+
+      assert {:error, %TransportError{reason: :outcome_unknown}} =
+               Arcadic.transaction(
+                 %{c | base_url: url},
+                 fn tx ->
+                   send(owner, :executed_write)
+                   Arcadic.command!(tx, "INSERT INTO LostCommit SET n = 1", %{}, language: "sql")
+                 end,
+                 retry: true
+               )
+
+      assert_receive {^tag, :lost_reply}
+      assert_receive :executed_write
+      refute_receive :executed_write
+      assert [%{"n" => 1}] = sql_query!(c, "SELECT count(*) AS n FROM LostCommit")
+    end
+
+    test "a cursor missing its terminal status yields outcome_unknown after its rows", %{grpc: c} do
+      {relay, tag, url} = GrpcRelay.start(c.base_url, {:missing_trailers, 1})
+      on_exit(fn -> GrpcRelay.close(relay) end)
+
+      assert {:ok, stream} =
+               Arcadic.query_stream(
+                 %{c | base_url: url},
+                 "SELECT n FROM Doc ORDER BY n",
+                 %{},
+                 language: "sql",
+                 chunk_size: 2
+               )
+
+      assert [
+               %{"n" => 1},
+               %{"n" => 2},
+               %{"n" => 3},
+               %{"n" => 4},
+               %{"n" => 5},
+               {:error, %TransportError{reason: :outcome_unknown}}
+             ] = Enum.to_list(stream)
+
+      assert_receive {^tag, :missing_trailers}
+    end
+
+    test "an oversized live reply reports an unconfirmed outcome and leaves the pool usable", %{
+      grpc: c
+    } do
+      start_supervised!(ChannelPool)
+      payload = String.duplicate("x", 3_500_000)
+
+      assert {:error, %TransportError{reason: :outcome_unknown}} =
+               Arcadic.query(c, "SELECT :payload AS payload FROM Doc", %{"payload" => payload},
+                 language: "sql",
+                 timeout: 20_000
+               )
+
+      assert [%{"n" => 5}] = sql_query!(c, "SELECT count(*) AS n FROM Doc")
+    end
+
+    test "a slow cursor cannot block a pooled unary RPC and halting it sends RST_STREAM", %{
+      grpc: c
+    } do
+      pool = start_supervised!(ChannelPool)
+      {relay, tag, url} = GrpcRelay.start(c.base_url)
+      on_exit(fn -> GrpcRelay.close(relay) end)
+      proxied = %{c | base_url: url}
+
+      assert [%{"n" => 5}] = sql_query!(proxied, "SELECT count(*) AS n FROM Doc")
+      assert [channel] = Map.values(:sys.get_state(pool))
+
+      payload = Base.encode64(:crypto.strong_rand_bytes(150_000))
+      owner = self()
+
+      consumer =
+        Task.async(fn ->
+          {:ok, cursor} =
+            Arcadic.query_stream(
+              proxied,
+              "SELECT :payload AS payload FROM Doc",
+              %{"payload" => payload},
+              language: "sql",
+              chunk_size: 1
+            )
+
+          cursor
+          |> Stream.each(fn row ->
+            send(owner, {:first_row, byte_size(row["payload"])})
+
+            receive do
+              :halt -> :ok
+            end
+          end)
+          |> Enum.take(1)
+          |> length()
+        end)
+
+      assert_receive {:first_row, bytes}, 10_000
+      assert bytes == byte_size(payload)
+
+      assert {:ok, [%{"n" => 5}]} =
+               Arcadic.query(proxied, "SELECT count(*) AS n FROM Doc", %{},
+                 language: "sql",
+                 timeout: 2_000
+               )
+
+      assert [^channel] = Map.values(:sys.get_state(pool))
+      send(consumer.pid, :halt)
+      assert 1 = Task.await(consumer)
+      assert_receive {^tag, :reset}, 5_000
+      assert_receive {^tag, :traffic, 2, _, received}, 5_000
+      assert received < byte_size(payload) + 2 * 65_535
+    end
+
+    test "both streamed ingest RPCs send a message larger than the flow-control windows", %{
+      grpc: c
+    } do
+      assert :ok = create_type!(c, "WindowDoc")
+
+      assert {:ok, _} =
+               Arcadic.command(c, "CREATE VERTEX TYPE WindowVertex", %{}, language: "sql")
+
+      payload = String.duplicate("w", 1_500_000)
+
+      assert {:ok, %{inserted: 2, failed: 0}} =
+               Ingest.insert(c, "WindowDoc", [%{"body" => payload}, %{"body" => payload}],
+                 chunk_size: 1,
+                 timeout: 20_000
+               )
+
+      assert {:ok, %{vertices_created: 1}} =
+               Bulk.ingest(
+                 c,
+                 [%{"@type" => "vertex", "@class" => "WindowVertex", "body" => payload}],
+                 timeout: 20_000
+               )
+
+      assert [%{"n" => 2}] = sql_query!(c, "SELECT count(*) AS n FROM WindowDoc")
+      assert [%{"n" => 1}] = sql_query!(c, "SELECT count(*) AS n FROM WindowVertex")
+    end
+
+    test "both streamed ingest RPCs stop sending after an early rejection", %{grpc: c} do
+      {relay, tag, url} = GrpcRelay.start(c.base_url)
+      on_exit(fn -> GrpcRelay.close(relay) end)
+      {_user, pass} = c.auth
+      denied = %{c | base_url: url, auth: {"absent_grpc_probe_user", pass}}
+      payload = String.duplicate("r", 1_500_000)
+
+      assert {:error, %Error{reason: :unauthorized}} =
+               Ingest.insert(denied, "Doc", [%{"body" => payload}],
+                 chunk_size: 1,
+                 timeout: 10_000
+               )
+
+      assert_receive {^tag, :traffic, 1, sent, _}, 5_000
+      assert sent < byte_size(payload)
+
+      assert {:error, %Error{reason: :unauthorized}} =
+               Bulk.ingest(
+                 denied,
+                 [%{"@type" => "vertex", "@class" => "Person", "body" => payload}],
+                 timeout: 10_000
+               )
+
+      assert_receive {^tag, :traffic, 2, sent, _}, 5_000
+      assert sent < byte_size(payload)
+    end
+
+    @tag :tmp_dir
+    @tag timeout: 120_000
+    test "a consumer with Protobuf as its only optional transport dependency makes a live RPC", %{
+      tmp_dir: directory
+    } do
+      on_exit(fn -> File.rm_rf!(directory) end)
+
+      code = """
+      arcadic = System.fetch_env!("ARCADIC_PROBE_CHECKOUT")
+
+      Mix.install(
+        [{:arcadic, path: arcadic}, {:protobuf, "~> 0.17.1"}],
+        lockfile: Path.join(arcadic, "mix.lock")
+      )
+
+      unless Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(Arcadic.Transport.Grpc) do
+        System.halt(20)
+      end
+
+      if Enum.any?([GRPC.Stub, DBConnection, Mint.WebSocket], &Code.ensure_loaded?/1) do
+        System.halt(21)
+      end
+
+      conn =
+        Arcadic.connect(
+          System.fetch_env!("ARCADIC_GRPC_TEST_URL"),
+          "probe",
+          transport: Arcadic.Transport.Grpc,
+          auth: {"root", System.fetch_env!("ARCADIC_GRPC_TEST_PASSWORD")}
+        )
+
+      unless Arcadic.Transport.Grpc.ready?(conn) == {:ok, true}, do: System.halt(22)
+      """
+
+      {_output, status} =
+        System.cmd(System.find_executable("elixir"), ["-e", code],
+          env: [{"MIX_INSTALL_DIR", directory}, {"ARCADIC_PROBE_CHECKOUT", File.cwd!()}],
+          stderr_to_stdout: true
+        )
+
+      assert status == 0
+    end
+
+    defp unique_type!(conn, type) do
+      :ok = create_type!(conn, type)
+      Arcadic.command!(conn, "CREATE PROPERTY #{type}.k STRING", %{}, language: "sql")
+      Arcadic.command!(conn, "CREATE INDEX ON #{type} (k) UNIQUE", %{}, language: "sql")
+    end
+
+    defp unique_insert(conn, type, value) do
+      Arcadic.command(conn, "INSERT INTO #{type} SET k = :value", %{"value" => value},
+        language: "sql"
+      )
+    end
+
+    defp server_mode!(conn, key) do
+      Enum.find_value(Server.info!(conn, mode: :default)["settings"], fn
+        %{"key" => ^key, "value" => mode} -> mode
+        _ -> nil
+      end) || flunk("server mode is absent")
+    end
+
+    defp sql_query!(conn, statement),
+      do: Arcadic.query!(conn, statement, %{}, language: "sql")
 
     test "a gRPC commit conflict returns the same typed reason as HTTP", %{grpc: c} do
       :ok = create_type!(c, "TxConflict")

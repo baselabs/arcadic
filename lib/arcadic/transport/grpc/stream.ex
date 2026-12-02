@@ -22,8 +22,10 @@ if Code.ensure_loaded?(Protobuf) do
     end
 
     def upload(conn, rpc, [first | rest], opts) do
+      deadline = Client.deadline(opts[:timeout] || :infinity)
+
       with {:ok, frame} <- Response.frame(first),
-           {:ok, stream} <- open(conn, rpc, opts, :one) do
+           {:ok, stream} <- open(conn, rpc, opts[:metadata], deadline, :one) do
         try do
           stream
           |> send_frame(frame)
@@ -38,8 +40,10 @@ if Code.ensure_loaded?(Protobuf) do
     end
 
     defp open_cursor(conn, rpc, request, opts) do
+      deadline = Client.deadline(opts[:timeout] || :infinity)
+
       with {:ok, frame} <- Response.frame(request),
-           {:ok, stream} <- open(conn, rpc, opts, :many) do
+           {:ok, stream} <- open(conn, rpc, opts[:metadata], deadline, :many) do
         stream
         |> send_frame(frame)
         |> send_eof()
@@ -48,12 +52,10 @@ if Code.ensure_loaded?(Protobuf) do
       end
     end
 
-    defp open(conn, {path, decoder}, opts, arity) do
-      deadline = Client.deadline(opts[:timeout] || :infinity)
-
+    defp open(conn, {path, decoder}, metadata, deadline, arity) do
       with {:ok, endpoint} <- Client.endpoint(conn),
            {:ok, socket} <- Client.connect(endpoint, :passive, deadline) do
-        case Client.open(socket, path, opts[:metadata], deadline) do
+        case Client.open(socket, path, metadata, deadline) do
           {:ok, socket, ref} ->
             {:ok,
              %{

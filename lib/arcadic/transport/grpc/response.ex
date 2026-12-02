@@ -109,12 +109,13 @@ if Code.ensure_loaded?(Protobuf) do
       with [data] when byte_size(data) <= @max_progress_bytes <-
              header_values(headers, "arcadedb-graph-batch-result-bin"),
            {:ok, binary} <- decode_base64(data),
-           %GraphBatchResult{} = result <- GraphBatchResult.decode(binary) do
-        %{
-          partial_commit: result.partial_commit,
-          vertices_created: result.vertices_created,
-          edges_created: result.edges_created
-        }
+           %GraphBatchResult{
+             partial_commit: partial,
+             vertices_created: vertices,
+             edges_created: edges
+           }
+           when vertices >= 0 and edges >= 0 <- GraphBatchResult.decode(binary) do
+        %{partial_commit: partial, vertices_created: vertices, edges_created: edges}
       else
         _ -> nil
       end
