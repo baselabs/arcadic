@@ -24,6 +24,10 @@ defaults:
   run:
     shell: bash
 
+env:
+  # Mix commands run serially. Remove when Elixir ships the build-lock port reuse fix.
+  MIX_OS_CONCURRENCY_LOCK: "0"
+
 jobs:
   lanes:
     name: lanes

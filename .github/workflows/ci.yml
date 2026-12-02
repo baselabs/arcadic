@@ -27,6 +27,10 @@ defaults:
   run:
     shell: bash
 
+env:
+  # Mix commands run serially. Remove when Elixir ships the build-lock port reuse fix.
+  MIX_OS_CONCURRENCY_LOCK: "0"
+
 jobs:
   # .tool-versions is the only home for runtime versions: its first version of each tool is
   # the default every job below runs on, and every other listed Elixir build, paired with
