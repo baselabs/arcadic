@@ -23,9 +23,17 @@ defmodule Arcadic.Migrator.Lease do
 
   @spec check(Conn.t()) :: :ok | {:error, Error.t()}
   def check(%Conn{migration_lease: nil}), do: :ok
-  def check(%Conn{migration_lease: pid}), do: call(pid, :check)
 
-  @spec fence(pid()) :: {:ok, map()} | {:error, Error.t()}
+  def check(%Conn{migration_lease: table}) do
+    case :ets.lookup(table, :deadline) do
+      [{:deadline, deadline}] -> if now() < deadline, do: :ok, else: lost()
+      [] -> lost()
+    end
+  rescue
+    ArgumentError -> lost()
+  end
+
+  @spec fence(pid()) :: {:ok, :ets.tid(), map()} | {:error, Error.t()}
   def fence(pid), do: call(pid, :fence)
 
   @spec fenced(pid(), (Conn.t() -> :ok | {:error, term()})) :: :ok | {:error, term()}
@@ -43,22 +51,33 @@ defmodule Arcadic.Migrator.Lease do
 
     # Internal requests need a bound even when the caller's migration statements
     # use an unbounded request timeout. Never transfer client clocks to the server.
-    timeout = min(conn.request_timeout || lease_ms, lease_ms)
-    conn = %{conn | request_timeout: timeout, timeout: min(conn.timeout || timeout, timeout)}
+    conn = bounded_conn(conn, lease_ms)
     params = Map.merge(@key, %{"holder" => holder_id(), "lease_ms" => lease_ms})
 
     with :ok <- ensure_type(conn),
-         {:ok, generation} <- acquire(conn, params) do
+         {:ok, generation, sent_at} <- acquire(conn, params) do
+      table = :ets.new(__MODULE__, [:protected, read_concurrency: true])
+      interval = max(div(lease_ms, 3), 1)
+      validity = lease_ms - max(div(lease_ms, 10), 1)
+      deadline = sent_at + validity
+
       state = %{
         conn: conn,
         params: Map.put(params, "generation", generation),
         monitor: monitor,
-        interval: max(div(lease_ms, 3), 1),
-        lost?: false
+        table: table,
+        interval: interval,
+        validity: validity,
+        deadline: deadline
       }
 
-      schedule_heartbeat(state)
-      {:ok, state}
+      if remaining(state) > 0 do
+        :ets.insert(table, {:deadline, deadline})
+        schedule_heartbeat(state, interval)
+        {:ok, state}
+      else
+        {:stop, {:shutdown, loss_error()}}
+      end
     else
       {:error, error} -> {:stop, {:shutdown, error}}
     end
@@ -66,7 +85,10 @@ defmodule Arcadic.Migrator.Lease do
 
   @impl true
   def handle_call(:release, _from, state) do
-    if not state.lost? do
+    live? = remaining(state) > 0
+    state = mark_lost(state)
+
+    if live? do
       _ =
         sql(
           state.conn,
@@ -78,32 +100,42 @@ defmodule Arcadic.Migrator.Lease do
     {:stop, :normal, :ok, state}
   end
 
-  def handle_call(_request, _from, %{lost?: true} = state),
+  def handle_call(_request, _from, %{deadline: nil} = state),
     do: {:reply, lost(), state}
 
-  def handle_call(:fence, _from, state),
-    do: {:reply, {:ok, Map.take(state.params, ["holder", "generation"])}, state}
-
-  def handle_call(:check, _from, state) do
-    result = renew(state.conn, state.params)
-    {:reply, result, record_loss(state, result)}
+  def handle_call(:fence, _from, state) do
+    if remaining(state) > 0 do
+      {:reply, {:ok, state.table, Map.take(state.params, ["holder", "generation"])}, state}
+    else
+      {:reply, lost(), mark_lost(state)}
+    end
   end
 
   def handle_call({:fenced, fun}, _from, state) do
-    result = ledger_transaction(state, fun)
-    {:reply, result, record_loss(state, result)}
+    if remaining(state) > 0 do
+      {reply, state} = record_renewal(state, ledger_transaction(state, fun))
+      {:reply, reply, state}
+    else
+      {:reply, lost(), mark_lost(state)}
+    end
   end
 
   @impl true
   def handle_cast(_message, state), do: {:noreply, state}
 
   @impl true
-  def handle_info(:heartbeat, %{lost?: true} = state), do: {:noreply, state}
-
   def handle_info(:heartbeat, state) do
-    state = record_loss(state, renew(state.conn, state.params))
-    schedule_heartbeat(state)
-    {:noreply, state}
+    remaining = remaining(state)
+
+    if remaining > 0 do
+      conn = bounded_conn(state.conn, min(state.interval, remaining))
+      {reply, state} = record_renewal(state, renew(conn, state.params))
+      delay = if reply == :ok, do: state.interval, else: retry_delay(state.interval)
+      schedule_heartbeat(state, delay)
+      {:noreply, state}
+    else
+      {:noreply, mark_lost(state)}
+    end
   end
 
   # The owner may die with a command in flight. Let the lease expire without issuing
@@ -119,32 +151,62 @@ defmodule Arcadic.Migrator.Lease do
   defp ledger_transaction(state, fun) do
     # The lease row and the ledger writes commit in the SAME transaction. A takeover
     # writes the same lock record, so a stale transaction cannot commit alongside it.
-    result =
-      Transaction.transaction(state.conn, fn tx ->
-        with :ok <- renew(tx, state.params),
-             :ok <- fun.(tx),
-             :ok <- renew(tx, state.params) do
-          :ok
-        else
-          {:error, error} -> Transaction.rollback(tx, error)
-        end
-      end)
+    conn = bounded_conn(%{state.conn | migration_lease: state.table}, remaining(state))
 
-    case result do
-      {:ok, :ok} -> :ok
-      {:error, %Error{reason: :concurrent_modification}} -> lost()
-      {:error, %Error{} = error} -> {:error, redact(error)}
-      {:error, _} = error -> error
+    Transaction.transaction(conn, fn tx ->
+      with {:ok, _} <- renew(tx, state.params),
+           :ok <- fun.(tx),
+           {:ok, sent_at} <- renew(tx, state.params) do
+        sent_at
+      else
+        {:error, error} -> Transaction.rollback(tx, error)
+      end
+    end)
+  end
+
+  defp record_renewal(state, {:ok, sent_at}) do
+    deadline = sent_at + state.validity
+
+    # A slow reply cannot revive a lease whose previous local deadline passed.
+    if remaining(state) > 0 and now() < deadline do
+      :ets.insert(state.table, {:deadline, deadline})
+      {:ok, %{state | deadline: deadline}}
+    else
+      {lost(), mark_lost(state)}
     end
   end
 
-  defp record_loss(state, {:error, %Error{reason: :migration_lease_lost}}),
-    do: %{state | lost?: true}
+  defp record_renewal(state, {:error, %Error{reason: :migration_lease_lost}} = error),
+    do: {error, mark_lost(state)}
 
-  defp record_loss(state, _result), do: state
+  defp record_renewal(state, {:error, error}) do
+    if remaining(state) > 0,
+      do: {{:error, redact(error)}, state},
+      else: {lost(), mark_lost(state)}
+  end
 
-  defp schedule_heartbeat(%{lost?: true}), do: :ok
-  defp schedule_heartbeat(state), do: Process.send_after(self(), :heartbeat, state.interval)
+  defp mark_lost(state) do
+    :ets.delete(state.table, :deadline)
+    %{state | deadline: nil}
+  end
+
+  defp remaining(%{deadline: nil}), do: 0
+  defp remaining(state), do: max(state.deadline - now(), 0)
+
+  defp retry_delay(interval), do: interval |> div(4) |> min(250) |> max(1)
+
+  defp schedule_heartbeat(%{deadline: nil}, _delay), do: :ok
+
+  defp schedule_heartbeat(state, delay),
+    do: Process.send_after(self(), :heartbeat, min(delay, remaining(state)))
+
+  defp bounded_conn(conn, limit) do
+    limit = max(limit, 1)
+    timeout = min(conn.request_timeout || limit, limit)
+    %{conn | request_timeout: timeout, timeout: min(conn.timeout || timeout, timeout)}
+  end
+
+  defp now, do: System.monotonic_time(:millisecond)
 
   defp call(pid, request) do
     GenServer.call(pid, request, :infinity)
@@ -164,6 +226,8 @@ defmodule Arcadic.Migrator.Lease do
   end
 
   defp acquire(conn, params) do
+    sent_at = now()
+
     result =
       sql(
         conn,
@@ -177,7 +241,7 @@ defmodule Arcadic.Migrator.Lease do
       )
 
     case result do
-      {:ok, [%{"generation" => gen}]} when is_integer(gen) and gen > 0 -> {:ok, gen}
+      {:ok, [%{"generation" => gen}]} when is_integer(gen) and gen > 0 -> {:ok, gen, sent_at}
       {:ok, []} -> acquire_or_report_lock(conn, params)
       {:ok, _} -> lost()
       {:error, %Error{reason: :concurrent_modification}} -> locked()
@@ -196,6 +260,7 @@ defmodule Arcadic.Migrator.Lease do
 
   defp insert_first(conn, params) do
     holder = params["holder"]
+    sent_at = now()
 
     result =
       sql(
@@ -209,12 +274,13 @@ defmodule Arcadic.Migrator.Lease do
 
     case result do
       {:ok, [%{"generation" => 1, "holder" => ^holder}]} ->
-        {:ok, 1}
+        {:ok, 1, sent_at}
 
       {:ok, _} ->
         lost()
 
-      {:error, %Error{reason: reason}} when reason in [:duplicate_key, :concurrent_modification] ->
+      {:error, %Error{reason: reason}}
+      when reason in [:duplicate_key, :concurrent_modification] ->
         locked()
 
       {:error, _} = error ->
@@ -223,9 +289,13 @@ defmodule Arcadic.Migrator.Lease do
   end
 
   defp renew(conn, params) do
+    sent_at = now()
+
     case sql(conn, "UPDATE #{@type_name} SET expires_at = #{@expires} WHERE #{@live}", params) do
-      {:ok, [%{"count" => 1}]} -> :ok
-      _ -> lost()
+      {:ok, [%{"count" => 1}]} -> {:ok, sent_at}
+      {:ok, [%{"count" => 0}]} -> lost()
+      {:ok, _} -> {:error, %Error{reason: :unexpected_response}}
+      {:error, _} = error -> error
     end
   end
 
@@ -246,7 +316,8 @@ defmodule Arcadic.Migrator.Lease do
   defp locked,
     do: {:error, %Error{reason: :migration_locked, message: "database migration lease is held"}}
 
-  defp lost do
-    {:error, %Error{reason: :migration_lease_lost, message: "migration lease was lost"}}
-  end
+  defp lost, do: {:error, loss_error()}
+
+  defp loss_error,
+    do: %Error{reason: :migration_lease_lost, message: "migration lease was lost"}
 end

@@ -10,11 +10,26 @@ Use `Arcadic.Migrator` to apply versioned changes, reverse a range, or adopt
 a verified schema. Connect to the target database over HTTP or gRPC outside
 an existing transaction.
 
+## Upgrade an existing history
+
+Stop every older Arcadic migrator for the database before the first migration
+write with the new version. Older migrators neither acquire the lease nor write
+a namespace. The new migrator backfills legacy rows into the default stream and
+creates a unique index that requires both namespace and version. Resolve any
+reported duplicate ledger versions before retrying. Keep every applied version
+registered when running a reset.
+
+Use `status/3` and `interrupted/2` to inspect legacy and upgraded ledgers
+without taking the lease or writing data.
+
 ## Apply a history
 
 Define a migration for each version. Use the supplied connection for synchronous
 queries and commands with eager results. Declare a migration schema-only if both
-directions can safely replay after any partial attempt.
+directions can safely replay after any partial attempt. Keep commands on that
+database and use a separate operator connection for server administration.
+If renewal cannot be confirmed before the lease deadline, the migration
+connection refuses further statements. Statements already sent may still finish.
 
 ```elixir
 defmodule MyApp.Migrations.V1 do

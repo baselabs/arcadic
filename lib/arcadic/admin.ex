@@ -9,6 +9,7 @@ defmodule Arcadic.Admin do
   # on Bolt/a mock, never UndefinedFunctionError), and a SQL-admin path. One audited copy of the
   # guard + span, per the Arcadic.Opts shared-internal precedent.
   alias Arcadic.{Conn, Error, Telemetry}
+  alias Arcadic.Migrator.Lease
 
   @doc "Run `fun` (returns :ok | {:ok,_} | {:error,_}) inside a value-free [:arcadic, :admin] span."
   @spec span(atom(), (-> term())) :: :ok | {:ok, term()} | {:error, term()}
@@ -38,6 +39,9 @@ defmodule Arcadic.Admin do
 
   @doc "Guarded server command (optional `server_command/2` callback)."
   @spec command(Conn.t(), String.t()) :: {:ok, map()} | {:error, Exception.t()}
+  def command(%Conn{migration_lease: lease}, _cmd) when not is_nil(lease),
+    do: migration_admin_refused()
+
   def command(%Conn{} = conn, cmd),
     do: guard(conn, :server_command, 2, fn -> conn.transport.server_command(conn, cmd) end)
 
@@ -46,6 +50,10 @@ defmodule Arcadic.Admin do
 
   @doc "Guarded 0/1-arity admin callback (health?/login/logout)."
   @spec call(Conn.t(), atom()) :: term()
+  def call(%Conn{migration_lease: lease}, fun)
+      when not is_nil(lease) and fun not in [:database_info, :health?],
+      do: migration_admin_refused()
+
   def call(%Conn{} = conn, fun),
     do: guard(conn, fun, 1, fn -> apply(conn.transport, fun, [conn]) end)
 
@@ -55,12 +63,14 @@ defmodule Arcadic.Admin do
   @doc "Run a fixed SQL admin statement over the required `execute/4` callback (no params, write mode)."
   @spec sql(Conn.t(), String.t()) :: {:ok, [map()]} | {:error, Exception.t()}
   def sql(%Conn{} = conn, statement) do
-    conn.transport.execute(
-      conn,
-      :write,
-      %{statement: statement, params: %{}, language: "sql"},
-      []
-    )
+    with :ok <- Lease.check(conn) do
+      conn.transport.execute(
+        conn,
+        :write,
+        %{statement: statement, params: %{}, language: "sql"},
+        []
+      )
+    end
   end
 
   @doc "Normalize an :ok | {:ok,_} | {:error,_} command result to :ok | {:error,_}."
@@ -80,10 +90,14 @@ defmodule Arcadic.Admin do
   # A transport (Bolt/mock) lacking an OPTIONAL admin callback → typed :not_supported.
   defp guard(conn, fun, arity, thunk) do
     if Code.ensure_loaded?(conn.transport) and function_exported?(conn.transport, fun, arity) do
-      thunk.()
+      with :ok <- Lease.check(conn), do: thunk.()
     else
       {:error, %Error{reason: :not_supported, message: "transport does not support #{fun}"}}
     end
+  end
+
+  defp migration_admin_refused do
+    {:error, %Error{reason: :not_supported, message: "a migration connection is database-local"}}
   end
 
   defp reason_of(%{reason: reason}), do: reason

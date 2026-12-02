@@ -18,6 +18,7 @@ defmodule Arcadic.TimeSeries do
   """
 
   alias Arcadic.{Conn, Error, Identifier, Opts, Telemetry}
+  alias Arcadic.Migrator.Lease
 
   @typedoc "A duration for `:retention` / `:compaction_interval` / downsampling opts."
   @type duration :: {pos_integer(), :seconds | :minutes | :hours | :days}
@@ -282,7 +283,8 @@ defmodule Arcadic.TimeSeries do
     wire_precision = wire_precision!(opts)
     ts_unit = Map.fetch!(@precision_units, opts[:precision] || :ns)
 
-    with {:ok, lines} <- build_lines(points, ts_unit) do
+    with {:ok, lines} <- build_lines(points, ts_unit),
+         :ok <- Lease.check(conn) do
       dispatch_write(conn, :write, points_count(points), lines, wire_precision, opts)
     end
   end
@@ -327,7 +329,11 @@ defmodule Arcadic.TimeSeries do
     Opts.validate_keys!(opts, @write_opts)
 
     lines = if size == 0, do: "", else: lines
-    dispatch_write(conn, :write_lines, nil, lines, wire_precision!(opts), opts)
+    wire_precision = wire_precision!(opts)
+
+    with :ok <- Lease.check(conn) do
+      dispatch_write(conn, :write_lines, nil, lines, wire_precision, opts)
+    end
   end
 
   defp iodata_size(lines) do
@@ -950,10 +956,10 @@ defmodule Arcadic.TimeSeries do
 
   # All /ts reads share the capability check + :timeseries read span. `arity` is 3 for ts_query/
   # ts_latest; ts_prom_get (T6) passes 4.
-  defp dispatch_read(%Conn{transport: transport}, callback, op, fun, arity \\ 3) do
+  defp dispatch_read(%Conn{transport: transport} = conn, callback, op, fun, arity \\ 3) do
     if callback?(transport, callback, arity) do
       Telemetry.span(:timeseries, %{operation: op, mode: :read}, fn ->
-        result = fun.(transport)
+        result = with :ok <- Lease.check(conn), do: fun.(transport)
         {result, read_stop_meta(result)}
       end)
     else

@@ -17,6 +17,7 @@ defmodule Arcadic.Record do
   `update/4` merges properties by default (partial update); `replace: true` replaces the record.
   """
   alias Arcadic.{Conn, Error, Telemetry}
+  alias Arcadic.Migrator.Lease
 
   @doc "Create a record of `type` from a property map. Returns `{:ok, rid}`."
   @spec create(Conn.t(), String.t(), map(), keyword()) ::
@@ -76,7 +77,13 @@ defmodule Arcadic.Record do
 
   # function_exported?-guard (like Arcadic.Bulk/Ingest): a transport without the record callback
   # returns :not_supported, never UndefinedFunctionError. The arity is the callback's args length.
-  defp call(%Conn{transport: transport} = _conn, fun, args, span_op) do
+  defp call(%Conn{transport: transport} = conn, fun, args, span_op) do
+    with :ok <- Lease.check(conn) do
+      dispatch(transport, fun, args, span_op)
+    end
+  end
+
+  defp dispatch(transport, fun, args, span_op) do
     if Code.ensure_loaded?(transport) and function_exported?(transport, fun, length(args)) do
       Telemetry.span(:record, %{operation: span_op, mode: :write}, fn ->
         result = apply(transport, fun, args)

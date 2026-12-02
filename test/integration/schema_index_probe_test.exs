@@ -24,6 +24,7 @@ defmodule Arcadic.Integration.SchemaIndexProbeTest do
     for {type, strategy} <- [{"ProbeNullIndex", "INDEX"}, {"ProbeNullSkip", "SKIP"}] do
       assert {:ok, _} = sql(conn, "CREATE VERTEX TYPE #{type}")
       assert {:ok, _} = sql(conn, "CREATE PROPERTY #{type}.key_value STRING")
+
       assert {:ok, _} =
                sql(conn, "CREATE INDEX ON #{type} (key_value) UNIQUE NULL_STRATEGY #{strategy}")
 
@@ -60,6 +61,7 @@ defmodule Arcadic.Integration.SchemaIndexProbeTest do
 
       assert {:ok, [_]} = edge(conn, type, 2, "first", "scope")
       duplicate = edge(conn, type, 2, "first", "scope")
+
       assert match?({:error, %Error{reason: :duplicate_key}}, duplicate),
              "duplicate keyed edge result: #{inspect(duplicate)}"
 

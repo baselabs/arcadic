@@ -12,6 +12,7 @@ defmodule Arcadic.Server do
   """
 
   alias Arcadic.{Admin, Conn, Identifier, Opts}
+  alias Arcadic.Migrator.Lease
 
   def create_database(conn, _) when not is_struct(conn, Conn),
     do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
@@ -62,7 +63,9 @@ defmodule Arcadic.Server do
   def database_exists?(%Conn{} = conn, name),
     do:
       with_valid(name, fn ->
-        Admin.span(:database_exists?, fn -> conn.transport.database_exists?(conn, name) end)
+        Admin.span(:database_exists?, fn ->
+          with :ok <- Lease.check(conn), do: conn.transport.database_exists?(conn, name)
+        end)
       end)
 
   def list_databases(conn) when not is_struct(conn, Conn),
@@ -71,14 +74,21 @@ defmodule Arcadic.Server do
   @doc "List all databases."
   @spec list_databases(Conn.t()) :: {:ok, [String.t()]} | {:error, Exception.t()}
   def list_databases(%Conn{} = conn),
-    do: Admin.span(:list_databases, fn -> conn.transport.list_databases(conn) end)
+    do:
+      Admin.span(:list_databases, fn ->
+        with :ok <- Lease.check(conn), do: conn.transport.list_databases(conn)
+      end)
 
   def ready?(conn) when not is_struct(conn, Conn),
     do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
 
   @doc "Server readiness."
   @spec ready?(Conn.t()) :: {:ok, boolean()} | {:error, Exception.t()}
-  def ready?(%Conn{} = conn), do: Admin.span(:ready?, fn -> conn.transport.ready?(conn) end)
+  def ready?(%Conn{} = conn) do
+    Admin.span(:ready?, fn ->
+      with :ok <- Lease.check(conn), do: conn.transport.ready?(conn)
+    end)
+  end
 
   def database_info(conn) when not is_struct(conn, Conn),
     do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")

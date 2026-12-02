@@ -68,9 +68,11 @@ defmodule Arcadic.Transaction do
   # The default (no :retry) path — byte-identical to pre-S10: Bolt native transaction/3, else the
   # HTTP session runner. Extracted so retry wraps it without perturbing the default stacktrace.
   defp dispatch(conn, fun, opts) do
-    if Code.ensure_loaded?(conn.transport) and function_exported?(conn.transport, :transaction, 3),
-      do: conn.transport.transaction(conn, fun, opts),
-      else: run(conn, fun, opts)
+    if Code.ensure_loaded?(conn.transport) and function_exported?(conn.transport, :transaction, 3) do
+      with :ok <- Lease.check(conn), do: conn.transport.transaction(conn, fun, opts)
+    else
+      run(conn, fun, opts)
+    end
   end
 
   # Managed retry. Each attempt runs inside ONE try/rescue (attempt_once/3) that returns a TAG; the
@@ -160,8 +162,7 @@ defmodule Arcadic.Transaction do
     do: raise(ArgumentError, "unknown isolation; allowed: [:read_committed, :repeatable_read]")
 
   defp run(conn, fun, opts) do
-    with :ok <- Lease.check(conn),
-         {:ok, tx} <- begin_pinned(conn, [conn.base_url | conn.hosts], opts) do
+    with {:ok, tx} <- begin_pinned(conn, [conn.base_url | conn.hosts], opts) do
       try do
         result = fun.(tx)
 
@@ -207,7 +208,9 @@ defmodule Arcadic.Transaction do
   defp begin_pinned(conn, [url | rest], opts) do
     host_conn = %{conn | base_url: url, hosts: []}
 
-    case conn.transport.begin(host_conn, opts) do
+    result = with :ok <- Lease.check(host_conn), do: conn.transport.begin(host_conn, opts)
+
+    case result do
       {:ok, session_id} ->
         {:ok, %{host_conn | session_id: session_id}}
 
@@ -270,6 +273,7 @@ defmodule Arcadic.Transaction do
   @doc "Roll back a session-scoped conn."
   @spec rollback(Conn.t()) :: :ok | {:error, Error.t() | TransportError.t()}
   def rollback(%Conn{session_id: nil}), do: :ok
+  # Session cleanup remains available after a migration loses its lease.
   def rollback(%Conn{} = conn), do: conn.transport.rollback(conn)
 
   # Rollback during unwinding must never mask the original failure — neither an {:error, _}

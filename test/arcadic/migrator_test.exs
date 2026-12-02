@@ -5,7 +5,8 @@
 defmodule Arcadic.MigratorTest do
   use ExUnit.Case, async: true
 
-  alias Arcadic.{Conn, Migrator}
+  alias Arcadic.{Conn, Error, Migrator}
+  alias Arcadic.Migrator.Lease
 
   defmodule V1 do
     def version, do: 1
@@ -23,6 +24,22 @@ defmodule Arcadic.MigratorTest do
   test "pending migrations exclude applied versions and sort ascending" do
     assert Migrator.pending_migrations([V2, V1], []) == [V1, V2]
     assert Migrator.pending_migrations([V1, V2], [1]) == [V2]
+  end
+
+  test "lease checks use the local deadline and fail closed when its table disappears" do
+    conn = Conn.new("http://arcade.invalid", "mydb", auth: {"root", "x"})
+    table = :ets.new(__MODULE__, [:protected])
+    guarded = %{conn | migration_lease: table}
+    now = System.monotonic_time(:millisecond)
+
+    :ets.insert(table, {:deadline, now + 10_000})
+    assert :ok = Lease.check(guarded)
+
+    :ets.insert(table, {:deadline, now - 1})
+    assert {:error, %Error{reason: :migration_lease_lost}} = Lease.check(guarded)
+
+    :ets.delete(table)
+    assert {:error, %Error{reason: :migration_lease_lost}} = Lease.check(guarded)
   end
 
   test "every entry point rejects a session-scoped conn" do

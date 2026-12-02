@@ -21,7 +21,7 @@ defmodule Arcadic.Conn do
           database: String.t(),
           auth: {String.t(), String.t()} | {:bearer, String.t()},
           session_id: String.t() | nil,
-          migration_lease: pid() | nil,
+          migration_lease: :ets.tid() | nil,
           transport: module(),
           transport_options: keyword(),
           timeout: pos_integer() | nil,
@@ -141,7 +141,7 @@ defmodule Arcadic.Conn do
 
   @doc "Derive a same-pool handle on another database; validates and clears the session."
   @spec with_database(t(), String.t()) :: t()
-  def with_database(%__MODULE__{migration_lease: lease}, _database) when is_pid(lease),
+  def with_database(%__MODULE__{migration_lease: lease}, _database) when not is_nil(lease),
     do: raise(ArgumentError, "a migration connection cannot change databases")
 
   def with_database(%__MODULE__{} = conn, database) when is_binary(database) do

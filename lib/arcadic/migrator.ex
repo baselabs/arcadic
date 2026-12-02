@@ -6,8 +6,9 @@ defmodule Arcadic.Migrator do
   @moduledoc """
   Runs ordered ArcadeDB migrations and records their state in a durable ledger.
 
-  Use an HTTP or gRPC connection outside a transaction. Each operation holds
-  one database-wide lease from ledger preparation through its final transition.
+  Use an HTTP or gRPC connection outside a transaction. Operations that modify
+  migration history hold one database-wide lease from ledger preparation
+  through their final transition.
   The lease renews during callbacks. A held lease returns `:migration_locked`.
   A lost lease prevents the next guarded statement and ledger transition.
 
@@ -29,8 +30,9 @@ defmodule Arcadic.Migrator do
   In-flight DDL can still complete after a connection loss. Use the supplied
   connection for each synchronous statement, including any recovery checks.
 
-  `status/3` refuses while any marker exists. Use `interrupted/2` to list its
-  versions.
+  `status/3` and `interrupted/2` read the ledger without acquiring the lease or
+  creating or upgrading the ledger. `status/3` refuses while a marker exists
+  in the selected history. Use `interrupted/2` to list its versions.
   """
 
   alias Arcadic.{Conn, Error, MigrationSource, Opts}
@@ -61,17 +63,19 @@ defmodule Arcadic.Migrator do
   @spec status(Conn.t(), source(), keyword()) ::
           {:ok, [{pos_integer(), :up | :down}]} | {:error, term()}
   def status(conn, source, opts \\ []) do
-    with_history(conn, source, opts, fn _context, modules, rows ->
-      with :ok <- refuse_interrupted(rows) do
-        applied = MapSet.new(done_rows(rows), & &1.version)
+    validate_conn!(conn)
 
-        {:ok,
-         Enum.map(modules, fn mod ->
-           version = mod.version()
-           {version, if(MapSet.member?(applied, version), do: :up, else: :down)}
-         end)}
-      end
-    end)
+    with {:ok, modules} <- MigrationSource.ordered(source_modules!(source)),
+         {:ok, rows} <- read_state(conn, opts),
+         :ok <- refuse_interrupted(rows) do
+      applied = MapSet.new(done_rows(rows), & &1.version)
+
+      {:ok,
+       Enum.map(modules, fn mod ->
+         version = mod.version()
+         {version, if(MapSet.member?(applied, version), do: :up, else: :down)}
+       end)}
+    end
   end
 
   @doc "Return pending modules in ascending version order, without contacting ArcadeDB."
@@ -87,9 +91,9 @@ defmodule Arcadic.Migrator do
   @doc "List the namespace's interrupted versions in ascending order."
   @spec interrupted(Conn.t(), keyword()) :: {:ok, [pos_integer()]} | {:error, term()}
   def interrupted(conn, opts \\ []) do
-    with_state(conn, opts, fn _context, rows ->
+    with {:ok, rows} <- read_state(conn, opts) do
       {:ok, for(row <- rows, Ledger.started?(row), do: row.version)}
-    end)
+    end
   end
 
   @doc """
@@ -167,7 +171,8 @@ defmodule Arcadic.Migrator do
     asserted = Keyword.get(opts, :assert_applied, [])
 
     unless is_integer(version) and version > 0 and is_function(verify, 1) and is_list(asserted) do
-      raise ArgumentError, "baseline requires a positive version, an assertion list, and a verifier"
+      raise ArgumentError,
+            "baseline requires a positive version, an assertion list, and a verifier"
     end
 
     with_history(conn, source, Keyword.take(opts, @common_opts), fn context, modules, rows ->
@@ -427,21 +432,27 @@ defmodule Arcadic.Migrator do
 
   defp with_history(conn, source, opts, fun) do
     validate_conn!(conn)
+
     with {:ok, ordered} <- MigrationSource.ordered(source_modules!(source)) do
       with_state(conn, opts, fn context, rows -> fun.(context, ordered, rows) end)
     end
   end
 
-  defp source_modules!(registry) when is_atom(registry), do: source_modules!(registry.migrations())
+  defp source_modules!(registry) when is_atom(registry),
+    do: source_modules!(registry.migrations())
+
   defp source_modules!(modules) when is_list(modules), do: modules
-  defp source_modules!(_), do: raise(ArgumentError, "expected a migration registry or module list")
+
+  defp source_modules!(_),
+    do: raise(ArgumentError, "expected a migration registry or module list")
+
+  defp read_state(conn, opts) do
+    {namespace, _lease_ms} = state_options!(conn, opts)
+    Ledger.read(conn, namespace)
+  end
 
   defp with_state(conn, opts, fun) do
-    validate_conn!(conn)
-    Opts.validate_keys!(opts, @common_opts)
-    namespace = Keyword.get(opts, :namespace, Ledger.default_namespace())
-    lease_ms = Keyword.get(opts, :lease_ms, @lease_ms)
-    validate_options!(namespace, lease_ms)
+    {namespace, lease_ms} = state_options!(conn, opts)
 
     case Lease.start(conn, lease_ms) do
       {:ok, lease} -> run_locked(conn, lease, namespace, fun)
@@ -450,10 +461,18 @@ defmodule Arcadic.Migrator do
     end
   end
 
-  defp run_locked(conn, lease, namespace, fun) do
-    guarded = %{conn | migration_lease: lease}
+  defp state_options!(conn, opts) do
+    validate_conn!(conn)
+    Opts.validate_keys!(opts, @common_opts)
+    namespace = Keyword.get(opts, :namespace, Ledger.default_namespace())
+    lease_ms = Keyword.get(opts, :lease_ms, @lease_ms)
+    validate_options!(namespace, lease_ms)
+    {namespace, lease_ms}
+  end
 
-    with {:ok, fence} <- Lease.fence(lease),
+  defp run_locked(conn, lease, namespace, fun) do
+    with {:ok, table, fence} <- Lease.fence(lease),
+         guarded = %{conn | migration_lease: table},
          :ok <- Ledger.prepare(guarded, lease),
          {:ok, rows} <- Ledger.read(guarded, namespace) do
       fun.(%{conn: guarded, lease: lease, namespace: namespace, fence: fence}, rows)
@@ -496,6 +515,7 @@ defmodule Arcadic.Migrator do
 
   defp callback_result(:ok), do: :ok
   defp callback_result({:error, _} = error), do: error
+
   defp callback_result(_),
     do: invalid_state("migration callback must return :ok or {:error, reason}")
 

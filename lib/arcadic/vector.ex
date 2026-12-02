@@ -100,9 +100,11 @@ defmodule Arcadic.Vector do
 
   @doc """
   Creates an `LSM_SPARSE_VECTOR` index over a `(tokens, weights)` property pair
-  with `IF NOT EXISTS`. `opts`:
-  `dimensions` (pos_integer, optional) and `modifier` (`:none` default | `:idf`). Both are
-  omitted from the DDL when not given (server defaults apply).
+  with `IF NOT EXISTS`. Options are `:dimensions` (positive integer) and
+  `:modifier` (`:none` or `:idf`). ArcadeDB 26.11.1 verifies the existing index
+  kind, fields, and explicitly supplied metadata. A mismatch returns the
+  server error. Omitted options use server defaults on creation and impose
+  no metadata match on an existing index.
 
   Check [Compatibility](compatibility.html) for the backfill floor. On a server
   without backfill, create the index before loading data or update existing

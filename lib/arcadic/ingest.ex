@@ -36,6 +36,7 @@ defmodule Arcadic.Ingest do
     has no clean mapping to this synchronous single-summary facade.)
   """
   alias Arcadic.{Conn, Error, Identifier, Opts, Telemetry}
+  alias Arcadic.Migrator.Lease
 
   @insert_opts [:conflict_mode, :key_columns, :chunk_size, :timeout]
 
@@ -62,7 +63,9 @@ defmodule Arcadic.Ingest do
 
     with :ok <- validate_class(target_class) do
       Telemetry.span(:ingest, %{operation: :insert, mode: :write}, fn ->
-        result = dispatch(conn, target_class, rows, opts)
+        result =
+          with :ok <- Lease.check(conn), do: dispatch(conn, target_class, rows, opts)
+
         {result, stop_meta(result)}
       end)
     end

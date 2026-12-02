@@ -25,6 +25,8 @@ defmodule Arcadic.Transport.HTTP do
   @behaviour Arcadic.Transport
 
   alias Arcadic.{Conn, Error, Result, Telemetry, TransportError}
+  alias Arcadic.Migrator.Lease
+
   require Logger
 
   def execute(conn, _, _, _) when not is_struct(conn, Conn),
@@ -53,7 +55,10 @@ defmodule Arcadic.Transport.HTTP do
     if failover?(result, mode) do
       # Value-free (D18): log the host INDEX, never the URL (base_url may carry userinfo) or a value.
       Logger.warning("arcadic: host index #{idx} unavailable - failing over to the next host")
-      execute_hosts(conn, rest, path, body, opts, mode, idx + 1)
+
+      with :ok <- Lease.check(conn) do
+        execute_hosts(conn, rest, path, body, opts, mode, idx + 1)
+      end
     else
       result
     end

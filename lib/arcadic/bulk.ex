@@ -36,6 +36,7 @@ defmodule Arcadic.Bulk do
   for replayable upserts and server-side imports.
   """
   alias Arcadic.{Conn, Error, Opts, Telemetry}
+  alias Arcadic.Migrator.Lease
 
   @ingest_opts [:light_edges, :commit_every, :timeout]
 
@@ -73,7 +74,7 @@ defmodule Arcadic.Bulk do
 
     with {:ok, ndjson} <- encode_ndjson(records) do
       Telemetry.span(:bulk, %{operation: :ingest, mode: :write}, fn ->
-        result = dispatch(conn, ndjson, opts)
+        result = with :ok <- Lease.check(conn), do: dispatch(conn, ndjson, opts)
         {shape(result), stop_meta(result)}
       end)
     end

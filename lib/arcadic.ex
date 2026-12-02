@@ -107,8 +107,9 @@ defmodule Arcadic do
   `command/4` to wait for the result.
   """
   @spec command_async(Conn.t(), String.t(), map(), keyword()) :: :ok | {:error, Exception.t()}
-  def command_async(%Conn{migration_lease: lease}, _statement, _params, _opts) when is_pid(lease),
-    do: migration_request_not_supported()
+  def command_async(%Conn{migration_lease: lease}, _statement, _params, _opts)
+      when not is_nil(lease),
+      do: migration_request_not_supported()
 
   def command_async(%Conn{} = conn, statement, params, opts) do
     opts = validate_opts!(opts, @command_opts)
@@ -327,8 +328,9 @@ defmodule Arcadic do
   def query_stream(conn, _, _, _) when not is_struct(conn, Conn),
     do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
 
-  def query_stream(%Conn{migration_lease: lease}, _statement, _params, _opts) when is_pid(lease),
-    do: migration_request_not_supported()
+  def query_stream(%Conn{migration_lease: lease}, _statement, _params, _opts)
+      when not is_nil(lease),
+      do: migration_request_not_supported()
 
   def query_stream(%Conn{} = conn, statement, params, opts) do
     opts = validate_opts!(opts, @query_stream_opts)

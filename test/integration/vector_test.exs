@@ -104,6 +104,21 @@ defmodule Arcadic.Integration.VectorTest do
     refute Enum.any?(rows, &Map.has_key?(&1, "distance"))
   end
 
+  test "guarded sparse create verifies the requested settings", %{conn: conn} do
+    t = "Sp" <> Base.encode16(:crypto.strong_rand_bytes(3), case: :lower)
+    Arcadic.command!(conn, "CREATE VERTEX TYPE #{t}", %{}, language: "sql")
+    Arcadic.command!(conn, "CREATE PROPERTY #{t}.tokens ARRAY_OF_INTEGERS", %{}, language: "sql")
+    Arcadic.command!(conn, "CREATE PROPERTY #{t}.weights ARRAY_OF_FLOATS", %{}, language: "sql")
+
+    assert :ok = Vector.create_sparse_index(conn, t, "tokens", "weights", modifier: :idf)
+    assert :ok = Vector.create_sparse_index(conn, t, "tokens", "weights", modifier: :idf)
+
+    assert {:error, %Arcadic.Error{http_status: 400}} =
+             Vector.create_sparse_index(conn, t, "tokens", "weights", modifier: :none)
+
+    assert :ok = Vector.create_sparse_index(conn, t, "tokens", "weights", modifier: :idf)
+  end
+
   # Re-pinned 2026-10-15 (ArcadeDB 26.10.2): the retro-index QUIRK is FIXED upstream —
   # pre-existing rows ARE covered by a late LSM_SPARSE_VECTOR index now (probed: the row
   # comes back with score 0.75). The telemetry guard signal still fires on the DDL

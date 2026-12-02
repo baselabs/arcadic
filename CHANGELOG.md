@@ -15,14 +15,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Migration history namespaces, database-wide lease fencing, and verified
-  ledger transitions. Existing ledger rows move into the default namespace.
-- Schema-only migration recovery, target-version rollback with range
-  preflight, verified baseline recording, and runtime migration file loading.
+- Migration history namespaces, schema-only recovery, target-version rollback
+  with range preflight, verified baseline recording, and runtime migration file loading.
+
+### Changed
+
+- The first migration write backfills legacy ledger rows into the default
+  namespace and adds a unique index on `(namespace, version)` that requires both
+  fields. Stop older migrators before upgrading a database. Their writes omit
+  the namespace, and their rollbacks do not honor the new lease.
+- Duplicate versions in a migration source or legacy ledger are refused.
+- Reset refuses an applied version missing from the source before running any down step.
+- Migration writes acquire a database-wide lease across all namespaces. A held
+  lease refuses a competing writer, and a lost lease prevents further statements
+  on its migration connection and fences ledger transitions. Migration
+  connections require synchronous, eager statements on the same database.
 
 ### Fixed
 
-- Guard sparse vector index creation with `IF NOT EXISTS`.
+- Guard sparse vector index creation with `IF NOT EXISTS` and return an error for
+  incompatible existing indexes on ArcadeDB 26.11.1.
 
 ## [2.2.0] - 2026-12-02
 

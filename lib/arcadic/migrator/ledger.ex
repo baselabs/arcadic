@@ -5,7 +5,7 @@
 defmodule Arcadic.Migrator.Ledger do
   @moduledoc false
 
-  alias Arcadic.{Conn, Error}
+  alias Arcadic.{Conn, Error, TransportError}
   alias Arcadic.Migrator.Lease
 
   @type_name "_arcadic_migrations"
@@ -38,18 +38,39 @@ defmodule Arcadic.Migrator.Ledger do
     end
   end
 
-  @spec read(Conn.t(), String.t()) :: {:ok, [row()]} | {:error, Error.t()}
+  @spec read(Conn.t(), String.t()) ::
+          {:ok, [row()]}
+          | {:error,
+             Error.t() | TransportError.t() | {:duplicate_migration_versions, [integer()]}}
   def read(conn, namespace) do
-    case sql(
-           conn,
-           """
-           SELECT version, status, holder, generation, floor, asserted_applied
-           FROM #{@type_name} WHERE namespace = :namespace ORDER BY version
-           """,
-           %{"namespace" => namespace}
-         ) do
-      {:ok, rows} -> decode_rows(rows)
-      {:error, error} -> {:error, error}
+    with {:ok, types} <-
+           query(conn, "SELECT name FROM schema:types WHERE name = :name", %{"name" => @type_name}) do
+      case types do
+        [] -> {:ok, []}
+        [_] -> read_rows(conn, namespace)
+        _ -> {:error, %Error{reason: :unexpected_response, message: "invalid ledger type lookup"}}
+      end
+    end
+  end
+
+  defp read_rows(conn, namespace) do
+    filter =
+      if namespace == @default_namespace,
+        do: "namespace = :namespace OR namespace IS NULL",
+        else: "namespace = :namespace"
+
+    with {:ok, rows} <-
+           query(
+             conn,
+             """
+             SELECT version, status, holder, generation, floor, asserted_applied
+             FROM #{@type_name} WHERE #{filter} ORDER BY version
+             """,
+             %{"namespace" => namespace}
+           ),
+         {:ok, decoded} <- decode_rows(rows),
+         :ok <- report_duplicates(Enum.frequencies_by(decoded, & &1.version)) do
+      {:ok, decoded}
     end
   end
 
@@ -58,7 +79,14 @@ defmodule Arcadic.Migrator.Ledger do
 
   @spec version_row(non_neg_integer(), String.t()) :: row()
   def version_row(version, status) do
-    %{version: version, status: status, holder: nil, generation: nil, floor: nil, asserted?: false}
+    %{
+      version: version,
+      status: status,
+      holder: nil,
+      generation: nil,
+      floor: nil,
+      asserted?: false
+    }
   end
 
   @spec claim(Conn.t(), String.t(), row(), String.t(), map()) :: :ok | {:error, Exception.t()}
@@ -157,9 +185,9 @@ defmodule Arcadic.Migrator.Ledger do
   end
 
   defp backfill(tx, expected) do
-    case sql(tx, "UPDATE #{@type_name} SET namespace = :namespace WHERE namespace IS NULL",
-           %{"namespace" => @default_namespace}
-         ) do
+    case sql(tx, "UPDATE #{@type_name} SET namespace = :namespace WHERE namespace IS NULL", %{
+           "namespace" => @default_namespace
+         }) do
       {:ok, [%{"count" => ^expected}]} -> :ok
       {:ok, _} -> transition_failed()
       {:error, error} -> {:error, error}
@@ -178,12 +206,19 @@ defmodule Arcadic.Migrator.Ledger do
           version
         end
 
-      case duplicates do
-        [] -> :ok
-        _ -> {:error, {:duplicate_migration_versions, Enum.sort(Enum.uniq(duplicates))}}
-      end
+      duplicate_versions(duplicates)
     end
   end
+
+  defp report_duplicates(counts) do
+    duplicates = for {version, copies} <- counts, copies > 1, do: version
+    duplicate_versions(duplicates)
+  end
+
+  defp duplicate_versions([]), do: :ok
+
+  defp duplicate_versions(versions),
+    do: {:error, {:duplicate_migration_versions, Enum.sort(Enum.uniq(versions))}}
 
   defp decode_rows(rows) do
     Enum.reduce_while(rows, {:ok, []}, fn raw, {:ok, acc} ->
@@ -254,16 +289,24 @@ defmodule Arcadic.Migrator.Ledger do
   defp exact_count({:error, _} = error), do: error
 
   defp transition_failed do
-    {:error, %Error{reason: :invalid_state, message: "ledger transition did not match exactly one row"}}
+    {:error,
+     %Error{reason: :invalid_state, message: "ledger transition did not match exactly one row"}}
   end
 
   defp sql(conn, statement, params \\ %{}) do
-    case Arcadic.command(conn, statement, params, language: "sql") do
-      {:error, %Error{http_status: status} = error} when is_integer(status) ->
-        {:error, %{error | detail: nil, message: nil}}
-
-      result ->
-        result
-    end
+    conn
+    |> Arcadic.command(statement, params, language: "sql")
+    |> redact_error()
   end
+
+  defp query(conn, statement, params) do
+    conn
+    |> Arcadic.query(statement, params, language: "sql")
+    |> redact_error()
+  end
+
+  defp redact_error({:error, %Error{http_status: status} = error}) when is_integer(status),
+    do: {:error, %{error | detail: nil, message: nil}}
+
+  defp redact_error(result), do: result
 end

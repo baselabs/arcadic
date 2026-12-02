@@ -94,7 +94,8 @@ defmodule Arcadic.MigrationSource do
   defp entries(modules) do
     Enum.reduce_while(modules, {:ok, []}, fn mod, {:ok, acc} ->
       with true <- migration?(mod),
-           version when is_integer(version) and version > 0 and version <= 9_223_372_036_854_775_807 <-
+           version
+           when is_integer(version) and version > 0 and version <= 9_223_372_036_854_775_807 <-
              mod.version() do
         {:cont, {:ok, [{version, mod} | acc]}}
       else
