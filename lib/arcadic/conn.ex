@@ -225,7 +225,7 @@ defmodule Arcadic.Conn do
   defp validate_hosts!([], _transport), do: :ok
 
   defp validate_hosts!(_hosts, transport) when transport in [Bolt, Grpc],
-       do: raise(ArgumentError, "multi-host failover requires the HTTP transport")
+    do: raise(ArgumentError, "multi-host failover requires the HTTP transport")
 
   defp validate_hosts!(hosts, _transport) when is_list(hosts) do
     Enum.each(hosts, &validate_host_url!/1)
