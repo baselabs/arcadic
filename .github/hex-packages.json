@@ -84,6 +84,12 @@
         "requirement": ">= 2.10.3 and < 3.0.0-0",
         "repository": "hexpm"
       },
+      "decimal": {
+        "app": "decimal",
+        "optional": false,
+        "requirement": "~> 3.1 and >= 3.1.2",
+        "repository": "hexpm"
+      },
       "grpc": {
         "app": "grpc",
         "optional": true,
