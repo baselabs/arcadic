@@ -307,17 +307,17 @@ defmodule Arcadic.Migrator do
   end
 
   defp floor_for_target(rows, {:to, version}) do
-    if version < floor(rows), do: below_floor(), else: :ok
+    if version < rollback_floor(rows), do: below_floor(), else: :ok
   end
 
   defp floor_for_target(_rows, {:steps, _n}), do: :ok
 
   defp floor_for_range(rows, range) do
-    floor = floor(rows)
+    floor = rollback_floor(rows)
     if Enum.any?(range, fn {_mod, row} -> row.version <= floor end), do: below_floor(), else: :ok
   end
 
-  defp floor(rows) do
+  defp rollback_floor(rows) do
     case Enum.find(rows, &(&1.version == 0)) do
       nil -> 0
       row -> row.floor
@@ -325,7 +325,7 @@ defmodule Arcadic.Migrator do
   end
 
   defp remove_resolved(context, rows, row) do
-    if row.version <= floor(rows), do: below_floor(), else: remove(context, row)
+    if row.version <= rollback_floor(rows), do: below_floor(), else: remove(context, row)
   end
 
   defp done_rows(rows), do: Enum.filter(rows, &(&1.version > 0 and not Ledger.started?(&1)))
