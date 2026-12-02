@@ -174,7 +174,7 @@ Arcadic.Backup.restore!(
 restored_conn = Arcadic.connect(http_url, restore_check, auth: {"root", password})
 proof = Arcadic.query!(restored_conn, "SELECT count(*) AS c FROM Metric", %{}, language: "sql")
 
-# Proof done — drop the throwaway restore target.
+# Proof done: drop the throwaway restore target.
 Arcadic.Server.drop_database(admin, restore_check)
 proof
 ```
@@ -252,7 +252,7 @@ the previous socket before opening a new one.
 {:ok, changes} = Kino.start_child({Arcadic.Changes, conn: conn})
 :ok = Arcadic.Changes.subscribe(changes, database, type: "Reading")
 # Small margin for the subscribe frame to reach the server before the next
-# cell's write — otherwise the write could race the subscription.
+# cell's write; otherwise the write could race the subscription.
 Process.sleep(500)
 ```
 

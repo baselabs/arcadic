@@ -17,7 +17,9 @@ ArcadeDB Protobuf messages still ship with Arcadic. Code that used the generated
 Keep the existing connection configuration and the optional
 `Arcadic.Transport.Grpc.ChannelPool` child. The pool shares connections for
 unary calls. Cursors and client-streamed ingest each open a dedicated
-connection. Per-request deadlines apply until the reply terminates. The
+connection.
+
+Per-request deadlines apply until the reply terminates. The
 cursor owner answers keepalives while you pause. Set `:max_buffer_bytes` to
 change the 16 MiB default unread buffer. A cursor that exceeds that limit
 returns `:cursor_buffer_exceeded` and closes its connection.

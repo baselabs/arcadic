@@ -160,7 +160,7 @@ merge = "UNWIND $rows AS r MERGE (p:Person {id: r.id}) SET p += r.props RETURN c
 
 {:ok, [%{"c" => 2}]} = Arcadic.command(conn, merge, %{"rows" => rows})
 
-# Replay the identical batch — MERGE matches the existing people instead of duplicating
+# Replay the identical batch. MERGE matches the existing people instead of duplicating
 # them, which is exactly what Bulk.ingest above would NOT have done.
 {:ok, [%{"c" => 2}]} = Arcadic.command(conn, merge, %{"rows" => rows})
 
@@ -183,7 +183,7 @@ Arcadic.command!(conn, "CREATE PROPERTY Document.weights IF NOT EXISTS ARRAY_OF_
 
 :ok = Arcadic.Vector.create_dense_index!(conn, "Document", "embedding", 3, similarity: :cosine)
 
-# create-before-load — see the caveat above.
+# Create the index before loading; see the caveat above.
 :ok = Arcadic.Vector.create_sparse_index!(conn, "Document", "tokens", "weights")
 
 doc_vectors = [

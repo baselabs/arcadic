@@ -29,8 +29,9 @@ in `.tool-versions`.
 ## Build and test
 
 `mix quality` checks formatting, compiles with warnings as errors, runs
-strict Credo and unit tests, and runs Dialyzer. The qualification workflow
-starts with one gate job for the checks that need no build: install
+strict Credo and unit tests, and runs Dialyzer.
+
+The qualification workflow starts with one gate job for the checks that need no build: install
 snippets, lock consistency, formatting, strict Credo, and the dependency
 audit. `.github/covering.toml` declares those commands in order. Every job
 that builds or tests waits for the gate. Those jobs then build
@@ -51,6 +52,7 @@ cell in each notebook. The runner entry point is
 
 The benchmark code, setup, and results are in
 [bench/](https://github.com/baselabs/arcadic/tree/main/bench).
+
 The transport builds on [ArcadeDB](https://arcadedb.com), [Req](https://hex.pm/packages/req),
 [Finch](https://hex.pm/packages/finch), and [DBConnection](https://hex.pm/packages/db_connection).
 [Arcadex](https://hex.pm/packages/arcadex) provides prior art for the HTTP
