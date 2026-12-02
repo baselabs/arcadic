@@ -161,7 +161,7 @@ defmodule Arcadic.Test.GrpcRelay do
       <<length::24, type, flags, _reserved::1, id::31, _::binary-size(length), tail::binary>> =
           buffer ->
         binary_size = 9 + length
-        <<binary::binary-size(binary_size), _::binary>> = buffer
+        binary = binary_part(buffer, 0, binary_size)
         state = Map.put(state, key, tail)
 
         case frame(state, direction, {type, flags, id, length}, binary) do

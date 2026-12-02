@@ -143,7 +143,7 @@ if Code.ensure_loaded?(Protobuf) do
       if byte_size(data) < need do
         %{response | frame: {:header, header <> data}}
       else
-        <<prefix::binary-size(need), rest::binary>> = data
+        {prefix, rest} = :erlang.split_binary(data, need)
 
         case header <> prefix do
           <<flag, size::32>> when flag in 0..1 and size <= @max_message_bytes ->
@@ -163,7 +163,7 @@ if Code.ensure_loaded?(Protobuf) do
          }
 
     defp decode_frames(%{frame: {:body, flag, need, acc}} = response, data) do
-      <<part::binary-size(need), rest::binary>> = data
+      {part, rest} = :erlang.split_binary(data, need)
 
       frame = {flag, response.encoding, Enum.reverse(acc, [part])}
 

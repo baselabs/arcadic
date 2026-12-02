@@ -256,7 +256,7 @@ if Code.ensure_loaded?(Protobuf) do
       if size == 0 do
         put_in(state.requests[ref], request)
       else
-        <<chunk::binary-size(size), tail::binary>> = request.frame
+        {chunk, tail} = :erlang.split_binary(request.frame, size)
         write_chunk(state, ref, chunk, %{request | frame: tail})
       end
     end
