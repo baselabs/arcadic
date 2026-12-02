@@ -32,7 +32,8 @@ in `.tool-versions`.
 strict Credo and unit tests, and runs Dialyzer. The qualification workflow
 starts with one gate job for the checks that need no build: install
 snippets, lock consistency, formatting, strict Credo, and the dependency
-audit. Every job that builds or tests waits for it. Those jobs then build
+audit. `.github/covering.toml` declares those commands in order. Every job
+that builds or tests waits for the gate. Those jobs then build
 the ExDoc pages, test optional dependency configurations, and run the TLS
 and shutdown tests.
 

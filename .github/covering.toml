@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 BaseLabs Holdings LLC
+#
+# SPDX-License-Identifier: MIT
+
+# Covering parity: the edit-computable gate, in the order ci.yml's `gate` job runs it through
+# .github/actions/gate. Each `gate` entry equals one of that job's `run` steps; quick.yml runs
+# the same action first, so a branch's covering run and qualification check the same things.
+
+setup = ["actions/checkout", "erlef/setup-beam", "actions/cache/restore"]
+
+gate = [
+  """
+elixir scripts/check_install_snippets_test.exs
+elixir scripts/check_install_snippets.exs
+""",
+  "mix deps.get --check-locked",
+  "mix format --check-formatted",
+  "mix credo --strict",
+  { run = "mix audit", env = { MIX_ENV = "dev" } },
+]
+
+[[ci_only]]
+job = "gate"
+step = "Verify installed Elixir and Erlang/OTP"
+reason = "Compares the runner's installed Elixir and OTP with the versions the toolchain job read from .tool-versions; a workstation uses its own install."
+
+[[ignore_env]]
+name = "MIX_OS_CONCURRENCY_LOCK"
+reason = "Turns off Mix's build lock in CI jobs that run one mix process at a time; it changes no check result."
