@@ -29,9 +29,9 @@ defaults:
 jobs:
   quick:
     runs-on: ubuntu-24.04
-    # 2x (60 s whole suite on a restored cache, run 46079162700, + 102 s cold dependency build,
-    # warmer run 44703750604); measure again on its first cold green run
-    timeout-minutes: 6 # 162 s, runs 46079162700 + 44703750604
+    # 2x (127 s on a restored cache, run 46867411523, + 102 s cold dependency build,
+    # warmer run 44703750604, + 220 s ArcadeDB image pull, ash_arcadic run 46859177795)
+    timeout-minutes: 15 # 449 s with a cold build and a slow image pull
     env:
       MIX_ENV: test
       PW: probe-test-pw

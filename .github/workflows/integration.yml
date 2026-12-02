@@ -28,8 +28,9 @@ jobs:
   lanes:
     name: lanes
     runs-on: ubuntu-24.04
-    # 2x 1.9 min, run 44158069926, raised to the 5 min floor
-    timeout-minutes: 5 # 117 s, run 44158069926
+    # 2x (171 s: 117 s, run 44158069926, with its 5 s gRPC suite replaced by the 59 s native
+    # gRPC suite, quick run 46866815801; + 220 s ArcadeDB image pull, ash_arcadic run 46859177795)
+    timeout-minutes: 14 # 391 s with a slow image pull
     env:
       PW: probe-test-pw
       ARCADEDB_IMAGE: ${{ inputs.image }}
@@ -231,8 +232,8 @@ jobs:
   notebooks:
     name: notebooks
     runs-on: ubuntu-24.04
-    # 2x 1.1 min, run 44122846610, raised to the 5 min floor
-    timeout-minutes: 5 # 64 s, run 44122846610
+    # 2x (64 s, run 44122846610, + 220 s ArcadeDB image pull, ash_arcadic run 46859177795)
+    timeout-minutes: 10 # 284 s with a slow image pull
     env:
       PW: probe-test-pw
       ARCADEDB_IMAGE: ${{ inputs.image }}
