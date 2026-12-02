@@ -9,6 +9,7 @@
 setup = ["actions/checkout", "erlef/setup-beam", "actions/cache/restore"]
 
 gate = [
+  "python3 scripts/covering_parity.py check",
   """
 elixir scripts/check_install_snippets_test.exs
 elixir scripts/check_install_snippets.exs
@@ -18,6 +19,11 @@ elixir scripts/check_install_snippets.exs
   "mix credo --strict",
   { run = "mix audit", env = { MIX_ENV = "dev" } },
 ]
+
+[[ci_only]]
+job = "gate"
+step = "Install the workflow parser on hosted runners when needed"
+reason = "Installs an Ubuntu system package on a hosted runner if its system Python lacks PyYAML."
 
 [[ci_only]]
 job = "gate"

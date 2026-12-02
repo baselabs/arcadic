@@ -4,8 +4,8 @@
 
 name: Edit checks
 description: >-
-  Every check computable from the edit without building the project: install snippets, lock
-  consistency, formatting, strict Credo and the dependency audit. ci.yml's gate job and
+  Every check computable from the edit without building the project: covering parity, install
+  snippets, lock consistency, formatting, strict Credo and the dependency audit. ci.yml's gate job and
   quick.yml both run this action, so the landing gate and the branch check cannot drift.
 inputs:
   elixir-version:
@@ -17,6 +17,19 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Install the workflow parser on hosted runners when needed
+      shell: bash
+      run: |
+        if ! python3 -c 'import yaml' 2>/dev/null; then
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends python3-yaml
+        fi
+
+    # .github/covering.toml must match this action's steps, in order.
+    - name: Check covering parity
+      shell: bash
+      run: python3 scripts/covering_parity.py check
+
     - uses: ./.github/actions/beam
       with:
         elixir-version: ${{ inputs.elixir-version }}
