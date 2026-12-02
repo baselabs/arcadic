@@ -290,6 +290,7 @@ defmodule Com.Arcadedb.Grpc.GrpcDecimal do
 
   field :unscaled, 1, type: :sint64
   field :scale, 2, type: :int32
+  field :unscaled_bytes, 3, type: :bytes, json_name: "unscaledBytes"
 end
 
 defmodule Com.Arcadedb.Grpc.ProjectionSettings do

@@ -34,10 +34,10 @@ Use `Arcadic.Bulk.ingest/3` to create vertices and edges already held by the
 client. Declare their types first. Give vertices temporary `"@id"` keys and
 reference those keys from edge `"@from"` and `"@to"` fields. The result's
 `id_mapping` gives you the assigned RIDs. See the [GraphRAG tutorial](../tutorials/graphrag.livemd)
-for a complete batch. On HTTP it is one atomic NDJSON request.
+for a complete batch. See `Arcadic.Bulk` for commit behavior and failure
+reconciliation.
 
-Bulk creation can duplicate the batch if you repeat it after losing the
-response. Use `UNWIND` with `MERGE` for replayable upserts when the database
+Use `UNWIND` with `MERGE` for replayable upserts when the database
 enforces the matching identity. Use `ON CREATE SET` and `ON MATCH SET` to
 apply different properties on creation and update.
 

@@ -12,10 +12,10 @@ defmodule Arcadic.Transport do
   wire protocol.
   """
 
-  alias Arcadic.{Conn, Error, TransportError}
+  alias Arcadic.{Conn, Error, Result, TransportError}
 
   @type request :: %{statement: String.t(), params: map(), language: String.t()}
-  @type result :: {:ok, [map()]} | {:error, Error.t() | TransportError.t()}
+  @type result :: {:ok, Result.t()} | {:error, Error.t() | TransportError.t()}
   @type plan_result ::
           {:ok, %{plan: String.t(), plan_tree: map(), rows: [map()]}}
           | {:error, Error.t() | TransportError.t()}
@@ -37,7 +37,7 @@ defmodule Arcadic.Transport do
   @callback server_command(Conn.t(), command :: String.t()) ::
               {:ok, map()} | {:error, Error.t() | TransportError.t()}
 
-  @doc "Authenticated admin GET returning a decoded JSON map (HTTP-only admin surface)."
+  @doc "Authenticated admin GET returning a decoded map for supported paths."
   @callback server_get(Conn.t(), path :: String.t()) ::
               {:ok, map()} | {:error, Error.t() | TransportError.t()}
 
@@ -108,20 +108,20 @@ defmodule Arcadic.Transport do
 
   @doc """
   Like `execute/4` for a read/write but also returns the server's HA commit index
-  (`X-ArcadeDB-Commit-Index` response header) as `{:ok, rows, index}` — `index` is
+  (`X-ArcadeDB-Commit-Index` response header) as `{:ok, result, index}` — `index` is
   `nil` on a single (non-HA) server where the header is absent. Optional — HTTP
   implements it; Bolt has no HA header. Used by `query_bookmarked`/`command_bookmarked`.
   """
   @callback execute_with_index(Conn.t(), mode :: :read | :write, request(), opts :: keyword()) ::
-              {:ok, [map()], integer() | nil} | {:error, Error.t() | TransportError.t()}
+              {:ok, Result.t(), integer() | nil} | {:error, Error.t() | TransportError.t()}
   @optional_callbacks execute_with_index: 4
 
   @doc """
   Bulk-ingest NDJSON vertex/edge records (`POST /api/v1/batch/<db>`). The body is already-serialized
   NDJSON iodata; `opts` carries the query params (`:light_edges`, `:commit_every`). Edge endpoints
   resolve by the vertex `@id` temp key in the body, not a query param.
-  Optional — HTTP implements it; Bolt has no batch endpoint. Returns the parsed
-  `{verticesCreated, edgesCreated, elapsedMs, idMapping}` map.
+  HTTP and gRPC implement this optional callback. It returns a map with
+  `verticesCreated`, `edgesCreated`, `elapsedMs`, and `idMapping`.
   """
   @callback batch_ingest(Conn.t(), ndjson :: iodata(), opts :: keyword()) ::
               {:ok, map()} | {:error, Error.t() | TransportError.t()}

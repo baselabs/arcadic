@@ -21,7 +21,7 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
     use ExUnit.Case, async: false
     @moduletag :integration_grpc
 
-    alias Arcadic.{Conn, Server}
+    alias Arcadic.{Conn, Error, Security, Server}
     alias Arcadic.Transport.Grpc
     alias Arcadic.Transport.Grpc.ChannelPool
 
@@ -81,6 +81,11 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
                )
 
       assert Enum.map(rows, & &1["n"]) == [3, 4, 5]
+    end
+
+    test "query passes the caller's row limit to the server", %{grpc: c} do
+      assert {:ok, [%{"n" => 1}, %{"n" => 2}]} =
+               Arcadic.query(c, "SELECT n FROM Doc ORDER BY n", %{}, language: "sql", limit: 2)
     end
 
     test "query_stream CURSOR drains the server cursor across batches (chunk < total)", %{grpc: c} do
@@ -160,7 +165,8 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
         :write,
         %{
           statement:
-            "INSERT INTO Typed SET ts = date('2024-01-02 03:04:05', 'yyyy-MM-dd HH:mm:ss'), amt = 12.34",
+            "INSERT INTO Typed SET ts = date('2024-01-02 03:04:05', 'yyyy-MM-dd HH:mm:ss'), " <>
+              "amt = '12.34'.asDecimal()",
           params: %{},
           language: "sql"
         },
@@ -176,8 +182,20 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
                )
 
       refute is_nil(row["ts"])
-      refute is_nil(row["amt"])
-      assert row["amt"] == 12.34 or row["amt"] == 12
+      assert %{__struct__: Decimal, sign: 1, coef: 1234, exp: -2} = row["amt"]
+    end
+
+    test "query preserves both signs of a wide decimal coefficient", %{grpc: c} do
+      statement =
+        "SELECT '123456789012345678901.23450'.asDecimal() AS positive, " <>
+          "'-123456789012345678901.23450'.asDecimal() AS negative, " <>
+          "'1.23E+10'.asDecimal() AS exponent"
+
+      assert {:ok, [row]} = Arcadic.query(c, statement, %{}, language: "sql")
+      coefficient = 12_345_678_901_234_567_890_123_450
+      assert %{__struct__: Decimal, sign: 1, coef: ^coefficient, exp: -5} = row["positive"]
+      assert %{__struct__: Decimal, sign: -1, coef: ^coefficient, exp: -5} = row["negative"]
+      assert %{__struct__: Decimal, sign: 1, coef: 123, exp: 8} = row["exponent"]
     end
 
     # Gates partial-consumption CORRECTNESS (a Stream.take over multiple wire batches yields the
@@ -237,6 +255,13 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
     test "Server.info over gRPC returns the server version", %{grpc: c} do
       assert {:ok, info} = Arcadic.Server.info(c)
       assert is_binary(info["version"]) and info["version"] != ""
+    end
+
+    test "security listings over gRPC report unsupported routes", %{grpc: c} do
+      assert {:error, %Error{reason: :not_supported}} = Security.users(c)
+      assert {:error, %Error{reason: :not_supported}} = Security.groups(c)
+      assert {:error, %Error{reason: :not_supported}} = Security.api_tokens(c)
+      assert {:error, %Error{reason: :not_supported}} = Grpc.server_get(c, "/api/v1/server-extra")
     end
 
     test "Server.database_info over gRPC returns db type + record/class counts (GetDatabaseInfo)",
@@ -329,6 +354,20 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
                  %{"n" => marker},
                  language: "sql"
                )
+    end
+
+    test "a gRPC commit conflict returns the same typed reason as HTTP", %{grpc: c} do
+      :ok = create_type!(c, "TxConflict")
+      Arcadic.command!(c, "INSERT INTO TxConflict SET n = 0", %{}, language: "sql")
+
+      assert {:error, %Error{reason: :concurrent_modification}} =
+               Arcadic.transaction(c, fn tx ->
+                 Arcadic.command!(tx, "UPDATE TxConflict SET n = 1", %{}, language: "sql")
+                 Arcadic.command!(c, "DELETE FROM TxConflict WHERE n = 0", %{}, language: "sql")
+               end)
+
+      assert {:ok, [%{"n" => 0}]} =
+               Arcadic.query(c, "SELECT count(*) AS n FROM TxConflict", %{}, language: "sql")
     end
 
     test "transaction/3 rollback discards the write", %{grpc: c} do

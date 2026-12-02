@@ -13,6 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Reject HTTP graph batches inside transactions and preserve partial-commit counts.
+- Return vertices and edges from the HTTP graph serializer.
+- Return exact `Decimal` values from gRPC, including wide signed coefficients.
+- Send gRPC query limits and report commit conflicts as `:concurrent_modification`.
+- Return `:not_supported` for gRPC security listings.
+
 ### Documentation
 
 - Organize the HexDocs home, Livebook tutorials, topics, and how-to guides.

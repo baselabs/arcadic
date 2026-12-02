@@ -70,7 +70,7 @@ defmodule Arcadic.Transport.HTTP do
 
   @impl true
   @spec execute_with_index(Conn.t(), :read | :write, Arcadic.Transport.request(), keyword()) ::
-          {:ok, [map()], integer() | nil} | {:error, Error.t() | TransportError.t()}
+          {:ok, Result.t(), integer() | nil} | {:error, Error.t() | TransportError.t()}
   def execute_with_index(conn, _, _, _) when not is_struct(conn, Conn),
     do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
 
@@ -712,6 +712,9 @@ defmodule Arcadic.Transport.HTTP do
     do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
 
   @impl true
+  def batch_ingest(%Conn{session_id: sid}, _ndjson, _opts) when is_binary(sid),
+    do: {:error, %Error{reason: :transaction_unsupported}}
+
   def batch_ingest(%Conn{} = conn, ndjson, opts) do
     path = "/api/v1/batch/#{conn.database}" <> batch_query(opts)
 

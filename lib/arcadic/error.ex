@@ -66,6 +66,8 @@ defmodule Arcadic.Error do
     non-interrupted version or matched no rows.
   - `:invalid_transport_options` — contradictory transport options (e.g. both
     `:cacertfile` and `:cacerts` on a gRPC conn).
+  - `:transaction_unsupported` — the transport cannot include the operation
+    in an open transaction.
 
   A separate, non-`Arcadic.Error` convention: several admin validators reject
   bad input as a **bare atom** tuple, never this struct, and never echoing the
@@ -90,14 +92,25 @@ defmodule Arcadic.Error do
   `:max_buffer`).
   """
 
-  defexception [:reason, :http_status, :exception, :message, :detail]
+  defexception [:reason, :http_status, :exception, :message, :detail, :batch_progress]
+
+  @typedoc """
+  HTTP batch progress reported on failure. Counts are upper bounds on durable
+  writes, since ArcadeDB can buffer records before committing them.
+  """
+  @type batch_progress :: %{
+          partial_commit: boolean(),
+          vertices_created: non_neg_integer(),
+          edges_created: non_neg_integer()
+        }
 
   @type t :: %__MODULE__{
           reason: atom(),
           http_status: pos_integer() | nil,
           exception: String.t() | nil,
           message: String.t() | nil,
-          detail: String.t() | nil
+          detail: String.t() | nil,
+          batch_progress: batch_progress() | nil
         }
 
   # ArcadeDB exception-class substring → typed reason, in precedence order.
@@ -130,9 +143,22 @@ defmodule Arcadic.Error do
       http_status: status,
       exception: body["exception"],
       message: body["error"],
-      detail: body["detail"]
+      detail: body["detail"],
+      batch_progress: batch_progress(body)
     }
   end
+
+  defp batch_progress(%{
+         "partialCommit" => partial?,
+         "verticesCreated" => vertices,
+         "edgesCreated" => edges
+       })
+       when is_boolean(partial?) and is_integer(vertices) and vertices >= 0 and
+              is_integer(edges) and edges >= 0 do
+    %{partial_commit: partial?, vertices_created: vertices, edges_created: edges}
+  end
+
+  defp batch_progress(_body), do: nil
 
   # Only the begin-400 body is handled here — it has NO `exception` key. A 400 that
   # DOES carry an `exception` FQN (e.g. QueryNotIdempotentException when /query rejects

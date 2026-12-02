@@ -4,17 +4,15 @@
 
 defmodule Arcadic.Bulk do
   @moduledoc """
-  Bulk-create vertices and edges over ArcadeDB's `POST /api/v1/batch/<db>` NDJSON endpoint —
-  the heavy-ingest sibling of `Arcadic.Import.database`, for records you hold in the client.
+  Bulk-creates vertices and edges already held by the client. HTTP uses
+  ArcadeDB's NDJSON batch endpoint. gRPC uses its GraphBatchLoad stream.
 
   Each record is a caller map with ArcadeDB's structural keys — `"@type" => "vertex" | "edge"`,
   `"@class" => <TypeName>`, arbitrary properties, and, on a **vertex**, an `"@id"` temporary-id
   string that edges reference. An **edge** carries `"@from"`/`"@to"` holding those vertex `"@id"`
   values (or an existing vertex's real `#bucket:pos` RID). Vertices must appear before the edges
-  that reference them. Records are serialized to NDJSON and sent as one POST; the batch is
-  **structured record ingest, not statement text, so it is injection-inert** (a value is stored
-  verbatim). The `200` response's `idMapping` (temp `"@id"` → assigned RID) is surfaced as
-  `:id_mapping`. Tenant-blind, HTTP-only.
+  that reference them. Property values travel as structured records. The
+  result's `:id_mapping` maps temporary IDs to assigned RIDs.
 
       Arcadic.Bulk.ingest(conn, [
         %{"@type" => "vertex", "@class" => "Person", "@id" => "p1", "name" => "Alice"},
@@ -24,20 +22,18 @@ defmodule Arcadic.Bulk do
       #=> {:ok, %{vertices_created: 2, edges_created: 1, elapsed_ms: 7,
       #=>        id_mapping: %{"p1" => "#1:0", "p2" => "#1:1"}}}
 
-  ## Operational contract (read before relying on it)
+  ## Commit behavior
 
-  - **Atomic by default** — any bad line rolls back the whole batch. Passing `:commit_every`
-    **forfeits that guarantee**: a fault after a commit boundary leaves a committed prefix.
-  - **Create-only, not upsert** — records are always created (no dedup; the vertex `"@id"` is an
-    in-batch temporary handle for edge wiring, not a persisted identity — a re-ingest with the same
-    `"@id"` creates fresh records). A lost response then a naive retry **duplicates** every vertex
-    (the same non-confirmability class as `Arcadic.command_async/4`). For idempotent bulk-upsert use
-    the `UNWIND $rows` idiom over `Arcadic.command/4` (see usage-rules "Bulk loading").
-  - **One in-memory POST** — the whole NDJSON body is held and sent at once, against one receive
-    timeout. For a very large or streamed load, prefer `Arcadic.Import.database` (server-side fetch).
-  - **Line errors are reachable** — a failed line's `%Arcadic.Error{}.detail` (quarantined from
-    `message/1`/`inspect/1` but reachable via `error.detail`) may contain the rejected record
-    fragment (caller data — assume PII); redact before logging.
+  ArcadeDB commits batches in chunks. HTTP and gRPC reject batch writes on
+  session-scoped connections with `:transaction_unsupported`. Use statements
+  on the session connection for writes that must share its transaction.
+
+  HTTP batch errors expose server-reported counts and the partial-commit flag
+  in the `batch_progress` field of `Arcadic.Error` when ArcadeDB supplies them. Reconcile
+  against the database before retrying a failed or interrupted batch.
+
+  Replaying a batch creates fresh records. See [Load data](load-data.html)
+  for replayable upserts and server-side imports.
   """
   alias Arcadic.{Conn, Error, Opts, Telemetry}
 
@@ -48,8 +44,7 @@ defmodule Arcadic.Bulk do
   `:commit_every` (pos_integer), `:timeout` (ms). Returns
   `{:ok, %{vertices_created, edges_created, elapsed_ms, id_mapping}}` — where `id_mapping` maps each
   vertex `"@id"` temporary handle to its assigned real RID — or `{:error, …}` (`:invalid_record`
-  on an unencodable record; `:not_supported` on a transport with no batch endpoint; else an
-  `Arcadic.Error`/`Arcadic.TransportError`).
+  on an unencodable record, or an `Arcadic.Error`/`Arcadic.TransportError`).
   """
   @spec ingest(Conn.t(), [map()], keyword()) ::
           {:ok,

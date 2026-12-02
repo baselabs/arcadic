@@ -71,15 +71,11 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
     redaction boundary. Values are encoded value-free: any value with no gRPC representation (an
     integer outside int64, a non-UTF-8 binary) yields `{:error, :invalid_params | :invalid_record}`,
     never a `Protobuf.EncodeError` that echoes it — so gRPC rejects a few large-integer values HTTP
-    accepts as JSON text (a documented, mechanically-forced divergence). DECIMAL columns decode to a
-    float (lossy for large scales; an out-of-range scale decodes to `nil` rather than crashing the
-    row), since arcadic takes no arbitrary-decimal dependency.
+    accepts as JSON text. DECIMAL values decode to `Decimal` with the precision and scale
+    supplied by ArcadeDB.
 
     `batch_ingest` (graph vertex/edge bulk) maps to the gRPC `GraphBatchLoad` stream — the twin of
-    HTTP `POST /api/v1/batch`. Because `GraphBatchChunk` carries no transaction field, a batch CANNOT
-    join an open `transaction/3`; called on a session-bearing conn it **fails closed**
-    (`:transaction_unsupported`) rather than silently auto-commit outside the caller's tx (on HTTP the
-    same batch rides the session). Use the document-ingest arm or an `UNWIND $rows` statement in a tx.
+    HTTP `POST /api/v1/batch`. See `Arcadic.Bulk` for the transaction boundary.
     """
     @behaviour Arcadic.Transport
 
@@ -129,6 +125,7 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
     @impl true
     def execute(%Conn{} = conn, :read, %{statement: stmt, params: params, language: lang}, opts) do
       with :ok <- valid_statement(stmt),
+           :ok <- valid_query_limit(opts[:limit] || 0),
            {:ok, encoded} <- safe_encode_params(params),
            do: run_query(conn, stmt, encoded, lang, opts)
     end
@@ -144,6 +141,9 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
     defp valid_statement(stmt) when is_binary(stmt) do
       if String.valid?(stmt), do: :ok, else: {:error, %Error{reason: :invalid_params}}
     end
+
+    defp valid_query_limit(limit) when limit in -2_147_483_648..2_147_483_647, do: :ok
+    defp valid_query_limit(_limit), do: {:error, %Error{reason: :invalid_params}}
 
     # The caller's timeout reaches EVERY stub call: `opts[:timeout]` (per-call) or `conn.timeout`
     # (conn default). Unset, the grpc library's own defaults apply (unary 10s, streaming
@@ -162,6 +162,7 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
         query: stmt,
         parameters: encoded,
         language: normalize_language(lang),
+        limit: opts[:limit] || 0,
         credentials: credentials(conn),
         transaction: transaction_context(conn)
       }
@@ -760,9 +761,18 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
 
       with_channel(conn, fn ch ->
         case ArcadeDbService.Stub.commit_transaction(ch, req, rpcopts(conn, [])) do
-          {:ok, %{success: true}} -> :ok
-          {:ok, _} -> {:error, %Error{reason: :transaction_error}}
-          {:error, e} -> {:error, map_error(e)}
+          {:ok, %{success: true}} ->
+            :ok
+
+          {:ok, _} ->
+            {:error, %Error{reason: :transaction_error}}
+
+          # Commit uses ABORTED for retryable transaction conflicts.
+          {:error, %GRPC.RPCError{status: 10}} ->
+            {:error, %Error{reason: :concurrent_modification}}
+
+          {:error, e} ->
+            {:error, map_error(e)}
         end
       end)
     end
@@ -868,17 +878,16 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
     def server_get(conn, _) when not is_struct(conn, Conn),
       do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
 
-    # `server_get` is HTTP-path-shaped; only `/api/v1/server` (server info) maps to a gRPC RPC.
-    # NOTE (gRPC divergence): GetServerInfo has no `metrics` and no `mode` — so `Server.metrics/1`
-    # returns `{:ok, %{}}` and a `mode:` option is ignored over gRPC (documented in the moduledoc).
+    # Server.info uses a mode query parameter. GetServerInfo has no mode or metrics.
     @impl true
-    def server_get(%Conn{} = conn, path) when is_binary(path) do
-      if String.starts_with?(path, "/api/v1/server") do
-        admin_server_info(conn)
-      else
-        {:error, %Error{reason: :not_supported}}
-      end
-    end
+    def server_get(%Conn{} = conn, path)
+        when path in [
+               "/api/v1/server",
+               "/api/v1/server?mode=basic",
+               "/api/v1/server?mode=default",
+               "/api/v1/server?mode=cluster"
+             ],
+        do: admin_server_info(conn)
 
     def server_get(%Conn{}, _path), do: {:error, %Error{reason: :not_supported}}
 
@@ -1310,8 +1319,7 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
     # A DATETIME column arrives as a google.protobuf.Timestamp (seconds + nanos) → decode to a
     # DateTime rather than dropping it to nil (the silent-data-loss class). Seconds are bounded
     # to the DateTime range so a pathological/hostile value cannot raise `ArgumentError` (which
-    # ECHOES the number — Rule 3) and crash the whole row decode; out-of-range decodes to nil,
-    # mirroring the DECIMAL clause's bounded-scale posture just below.
+    # ECHOES the number — Rule 3) and crash the whole row decode.
     @datetime_unix_min -62_167_219_200
     @datetime_unix_max 253_402_300_799
 
@@ -1326,15 +1334,7 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
 
     defp from_kind({:timestamp_value, _}), do: nil
 
-    # An exact DECIMAL arrives as unscaled + scale. Elixir has no built-in arbitrary decimal and
-    # arcadic takes no Decimal dep, so surface it as a float (unscaled × 10^-scale) — lossy for
-    # large scales, but a real number beats a silent nil. Scale is bounded to a sane range so a
-    # pathological/hostile value cannot raise `ArithmeticError` and crash the whole row decode
-    # (ArcadeDB DECIMAL scale is ≤ 38); out-of-range → nil rather than a crash.
-    defp from_kind({:decimal_value, %{unscaled: u, scale: sc}}) when sc in 0..38,
-      do: u / :math.pow(10, sc)
-
-    defp from_kind({:decimal_value, _}), do: nil
+    defp from_kind({:decimal_value, decimal}), do: decode_decimal(decimal)
 
     # An embedded document → a nested plain map (same shape a map_value decodes to).
     defp from_kind({:embedded_value, %{fields: f}}),
@@ -1343,6 +1343,21 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
     defp from_kind(nil), do: nil
     # Any genuinely unknown/unset kind → nil (an absent oneof, not a droppable value).
     defp from_kind(_), do: nil
+
+    # Nonempty unscaled_bytes takes precedence over the scalar. The wire uses signed,
+    # big-endian two's complement, including any leading sign byte.
+    defp decode_decimal(%{unscaled_bytes: bytes, unscaled: scalar, scale: scale}) do
+      size = bit_size(bytes)
+
+      coefficient =
+        case bytes do
+          <<>> -> scalar
+          <<value::signed-size(size)>> -> value
+        end
+
+      sign = if coefficient < 0, do: -1, else: 1
+      Decimal.new(sign, abs(coefficient), -scale)
+    end
 
     # --- error mapping (value-free: an atom reason, never the wire message) ---
 

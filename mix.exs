@@ -58,6 +58,7 @@ defmodule Arcadic.MixProject do
       # the :log option of forged DBConnection.Stream structs).
       {:mint, "~> 1.11"},
       {:jason, "~> 1.4"},
+      {:decimal, "~> 3.1 and >= 3.1.2"},
       {:telemetry, "~> 1.0"},
       {:db_connection, ">= 2.10.3 and < 3.0.0-0", optional: true},
       {:mint_web_socket, "~> 1.0", optional: true},

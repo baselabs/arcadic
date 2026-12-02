@@ -12,7 +12,7 @@ defmodule Arcadic do
   classification.
   """
 
-  alias Arcadic.{Conn, Opts, Telemetry}
+  alias Arcadic.{Conn, Opts, Result, Telemetry}
 
   @language_allowlist ~w(cypher sql sqlscript gremlin graphql mongo)
   @command_opts ~w(language limit serializer timeout request_timeout retries auto_commit)a
@@ -37,13 +37,15 @@ defmodule Arcadic do
     do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
 
   @doc """
-  Runs a read statement and returns rows or a structured error.
+  Runs a read statement and returns rows, a graph, or a structured error.
 
   Options: `:language` (default `"cypher"`), `:limit`, `:serializer`,
   `:timeout`, and `:request_timeout`. The HTTP read endpoint rejects
-  non-idempotent statements.
+  non-idempotent statements. HTTP with `serializer: "graph"` returns
+  `%{vertices: vertices, edges: edges}`.
   """
-  @spec query(Conn.t(), String.t(), map(), keyword()) :: {:ok, [map()]} | {:error, Exception.t()}
+  @spec query(Conn.t(), String.t(), map(), keyword()) ::
+          {:ok, Result.t()} | {:error, Exception.t()}
   def query(%Conn{} = conn, statement, params, opts) do
     run(conn, :read, statement, params, validate_opts!(opts, @query_opts))
   end
@@ -53,17 +55,18 @@ defmodule Arcadic do
   def query!(conn, _, _, _) when not is_struct(conn, Conn),
     do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
 
-  @doc "Run a read statement, returning the rows or raising."
-  @spec query!(Conn.t(), String.t(), map(), keyword()) :: [map()]
+  @doc "Run a read statement, returning the result or raising."
+  @spec query!(Conn.t(), String.t(), map(), keyword()) :: Result.t()
   def query!(%Conn{} = conn, statement, params, opts),
     do: bang(query(conn, statement, params, opts))
 
   @doc """
-  Runs a write statement and returns rows or a structured error.
+  Runs a write statement and returns rows, a graph, or a structured error.
 
   Options: `:language`, `:limit`, `:serializer`, `:timeout`,
   `:request_timeout`, `:auto_commit`, and `:retries`. HTTP passes
-  `:auto_commit` through to ArcadeDB's `autoCommit` request field.
+  `:auto_commit` through to ArcadeDB's `autoCommit` request field and returns
+  `%{vertices: vertices, edges: edges}` for `serializer: "graph"`.
 
   For an HTTP autocommit write, `:retries` asks the server to repeat
   the statement after a concurrent modification. Session writes report
@@ -71,7 +74,7 @@ defmodule Arcadic do
   for replay boundaries and transaction retries.
   """
   @spec command(Conn.t(), String.t(), map(), keyword()) ::
-          {:ok, [map()]} | {:error, Exception.t()}
+          {:ok, Result.t()} | {:error, Exception.t()}
   def command(conn, statement, params \\ %{}, opts \\ [])
 
   def command(conn, _, _, _) when not is_struct(conn, Conn),
@@ -86,8 +89,8 @@ defmodule Arcadic do
   def command!(conn, _, _, _) when not is_struct(conn, Conn),
     do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
 
-  @doc "Run a write statement, returning the rows or raising."
-  @spec command!(Conn.t(), String.t(), map(), keyword()) :: [map()]
+  @doc "Run a write statement, returning the result or raising."
+  @spec command!(Conn.t(), String.t(), map(), keyword()) :: Result.t()
   def command!(%Conn{} = conn, statement, params, opts),
     do: bang(command(conn, statement, params, opts))
 
@@ -116,7 +119,7 @@ defmodule Arcadic do
   end
 
   @doc """
-  Like `query/4` but returns `{:ok, rows, conn'}` where `conn'` carries the updated
+  Like `query/4` but returns `{:ok, result, conn'}` where `conn'` carries the updated
   read-your-writes bookmark (`X-ArcadeDB-Commit-Index`), monotonically advanced. Thread
   `conn'` into the next call to observe your own writes. HTTP-only (`:not_supported`
   otherwise). On a single-server the index is absent → the bookmark is unchanged.
@@ -133,7 +136,7 @@ defmodule Arcadic do
   non-bookmarked `query/4`/`command/4` for availability failover.
   """
   @spec query_bookmarked(Conn.t(), String.t(), map(), keyword()) ::
-          {:ok, [map()], Conn.t()} | {:error, Exception.t()}
+          {:ok, Result.t(), Conn.t()} | {:error, Exception.t()}
   def query_bookmarked(conn, statement, params \\ %{}, opts \\ [])
 
   def query_bookmarked(conn, _, _, _) when not is_struct(conn, Conn),
@@ -148,17 +151,17 @@ defmodule Arcadic do
   def query_bookmarked!(conn, _, _, _) when not is_struct(conn, Conn),
     do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
 
-  @doc "Like `query_bookmarked/4` but returns `{rows, conn'}` or raises."
-  @spec query_bookmarked!(Conn.t(), String.t(), map(), keyword()) :: {[map()], Conn.t()}
+  @doc "Like `query_bookmarked/4` but returns `{result, conn'}` or raises."
+  @spec query_bookmarked!(Conn.t(), String.t(), map(), keyword()) :: {Result.t(), Conn.t()}
   def query_bookmarked!(%Conn{} = conn, statement, params, opts),
     do: bang_bookmarked(query_bookmarked(conn, statement, params, opts))
 
   @doc """
-  Like `command/4` but returns `{:ok, rows, conn'}` with the updated read-your-writes
+  Like `command/4` but returns `{:ok, result, conn'}` with the updated read-your-writes
   bookmark. See `query_bookmarked/4`.
   """
   @spec command_bookmarked(Conn.t(), String.t(), map(), keyword()) ::
-          {:ok, [map()], Conn.t()} | {:error, Exception.t()}
+          {:ok, Result.t(), Conn.t()} | {:error, Exception.t()}
   def command_bookmarked(conn, statement, params \\ %{}, opts \\ [])
 
   def command_bookmarked(conn, _, _, _) when not is_struct(conn, Conn),
@@ -173,8 +176,8 @@ defmodule Arcadic do
   def command_bookmarked!(conn, _, _, _) when not is_struct(conn, Conn),
     do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
 
-  @doc "Like `command_bookmarked/4` but returns `{rows, conn'}` or raises."
-  @spec command_bookmarked!(Conn.t(), String.t(), map(), keyword()) :: {[map()], Conn.t()}
+  @doc "Like `command_bookmarked/4` but returns `{result, conn'}` or raises."
+  @spec command_bookmarked!(Conn.t(), String.t(), map(), keyword()) :: {Result.t(), Conn.t()}
   def command_bookmarked!(%Conn{} = conn, statement, params, opts),
     do: bang_bookmarked(command_bookmarked(conn, statement, params, opts))
 
@@ -352,11 +355,17 @@ defmodule Arcadic do
 
     Telemetry.span(op, start_meta(mode, language, conn), fn ->
       case conn.transport.execute(conn, mode, request, opts) do
-        {:ok, rows} = ok -> {ok, %{http_status: 200, reason: :ok, row_count: length(rows)}}
-        {:error, err} = error -> {error, %{reason: reason_of(err)}}
+        {:ok, result} = ok ->
+          {ok, %{http_status: 200, reason: :ok, row_count: result_count(result)}}
+
+        {:error, err} = error ->
+          {error, %{reason: reason_of(err)}}
       end
     end)
   end
+
+  defp result_count(%{vertices: vertices, edges: edges}), do: length(vertices) + length(edges)
+  defp result_count(rows), do: length(rows)
 
   # Bookmarked read/write: dispatch the optional execute_with_index/4 callback (guarded by
   # function_exported?, like run_explain/5) — a transport without it gets a typed
@@ -387,9 +396,11 @@ defmodule Arcadic do
 
     Telemetry.span(op, start_meta(mode, language, conn), fn ->
       case conn.transport.execute_with_index(conn, mode, request, opts) do
-        {:ok, rows, index} ->
+        {:ok, result, index} ->
           conn2 = %{conn | read_after: advance_bookmark(conn.read_after, index)}
-          {{:ok, rows, conn2}, %{http_status: 200, reason: :ok, row_count: length(rows)}}
+
+          {{:ok, result, conn2},
+           %{http_status: 200, reason: :ok, row_count: result_count(result)}}
 
         {:error, err} = error ->
           {error, %{reason: reason_of(err)}}

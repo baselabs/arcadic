@@ -17,9 +17,10 @@ rejects writes to the HTTP read endpoint with `:not_idempotent`. Bolt can
 execute a write submitted through `Arcadic.query/4`, so keep effect selection in
 the calling code.
 
-The HTTP response contains a list of rows. Arcadic removes top-level
+The default HTTP response contains a list of rows. Arcadic removes top-level
 `@props` and preserves record and graph identity keys such as `@rid`,
-`@type`, `@cat`, `@in`, and `@out`.
+`@type`, `@cat`, `@in`, and `@out`. Use `serializer: "graph"` to get
+separate vertex and edge lists as described by `Arcadic.Result`.
 
 ```elixir
 {:ok, users} =
@@ -31,7 +32,7 @@ The HTTP response contains a list of rows. Arcadic removes top-level
 
 Use `$name` for Cypher and `:name` for SQL. A Cypher placeholder in SQL can
 bind to null, while a SQL placeholder in Cypher produces a parse error.
-`Arcadic.query!/4` and `Arcadic.command!/4` return rows or raise. See
+`Arcadic.query!/4` and `Arcadic.command!/4` return the result or raise. See
 `Arcadic.Error` and `Arcadic.TransportError` for the error contracts.
 
 `Arcadic.command_async/4` returns `:ok` when the HTTP server accepts a command

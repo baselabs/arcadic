@@ -4,11 +4,14 @@
 
 defmodule Arcadic.Result do
   @moduledoc """
-  Normalizes an ArcadeDB command/query response envelope into a list of rows.
+  Normalizes an ArcadeDB statement response into rows or a graph.
 
   Removes the serializer's `@props` field from each row. Retains the
   record and graph identity fields `@rid`, `@type`, `@cat`, `@in`,
   and `@out`.
+
+  The HTTP graph serializer returns a graph with vertex and edge lists.
+  Each element keeps its server-defined fields.
 
   An EXPLAIN/PROFILE envelope carries its plan under `explainPlan` (never `result`),
   so `normalize/1` returns `{:error, %Arcadic.Error{reason: :use_explain}}` for it
@@ -18,8 +21,11 @@ defmodule Arcadic.Result do
 
   @stripped_keys ~w(@props)
 
+  @type graph :: %{vertices: [map()], edges: [map()]}
+  @type t :: [map()] | graph()
+
   @doc """
-  Extract `result`, strip `@props` per row; return `{:ok, rows}`.
+  Extract `result`, returning a graph or a list of rows with `@props` removed.
 
   ## Examples
 
@@ -27,7 +33,7 @@ defmodule Arcadic.Result do
       {:ok, [%{"n" => 1}]}
 
   """
-  @spec normalize(map()) :: {:ok, [map()]} | {:error, Arcadic.Error.t()}
+  @spec normalize(map()) :: {:ok, t()} | {:error, Arcadic.Error.t()}
   # A plan envelope (EXPLAIN/PROFILE) carries a top-level `explainPlan` key and an empty
   # (or executed-rows) `result`. It cannot be represented as `{:ok, rows}` on the rows path,
   # so return a value-free error naming the plan surface. Deterministic: the server emits
@@ -43,6 +49,10 @@ defmodule Arcadic.Result do
          "EXPLAIN/PROFILE returns an execution tree, not rows — use Arcadic.explain/4 or Arcadic.profile/4"
      }}
   end
+
+  def normalize(%{"result" => %{"vertices" => vertices, "edges" => edges}})
+      when is_list(vertices) and is_list(edges),
+      do: {:ok, %{vertices: vertices, edges: edges}}
 
   def normalize(body) when is_map(body) do
     {:ok, extract_rows(body)}

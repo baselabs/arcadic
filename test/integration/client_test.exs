@@ -42,6 +42,29 @@ defmodule Arcadic.Integration.ClientTest do
              Arcadic.query(conn, "MATCH (u:User {id:$id}) RETURN u.name AS n", %{"id" => "u1"})
   end
 
+  test "the HTTP graph serializer returns vertices and edges through the query facade", %{
+    conn: conn
+  } do
+    Arcadic.command!(conn, "CREATE VERTEX TYPE GraphNode", %{}, language: "sql")
+    Arcadic.command!(conn, "CREATE EDGE TYPE GraphLink", %{}, language: "sql")
+
+    Arcadic.command!(
+      conn,
+      "CREATE (a:GraphNode {name: 'start'})-[:GraphLink]->(b:GraphNode {name: 'end'})"
+    )
+
+    statement = "MATCH (a:GraphNode)-[e:GraphLink]->(b:GraphNode) RETURN a, e, b"
+
+    assert {:ok, %{vertices: vertices, edges: [edge]}} =
+             Arcadic.query(conn, statement, %{}, serializer: "graph")
+
+    assert Enum.sort(Enum.map(vertices, & &1["p"]["name"])) == ["end", "start"]
+    assert edge["t"] == "GraphLink"
+
+    assert {:ok, %{vertices: [_, _], edges: [^edge]}, %Conn{}} =
+             Arcadic.query_bookmarked(conn, statement, %{}, serializer: "graph")
+  end
+
   test "MERGE is idempotent (replay yields one node)", %{conn: conn} do
     for _ <- 1..3, do: Arcadic.command!(conn, "MERGE (u:User {id:$id})", %{"id" => "m1"})
 
@@ -78,5 +101,54 @@ defmodule Arcadic.Integration.ClientTest do
              Arcadic.query(conn, "MATCH (u:RbUser {id:$id}) RETURN count(u) AS c", %{
                "id" => "rb1"
              })
+  end
+
+  test "HTTP bulk ingest refuses a session and leaves no record after rollback", %{conn: conn} do
+    Arcadic.command!(conn, "CREATE VERTEX TYPE SessionBatch", %{}, language: "sql")
+
+    result =
+      Arcadic.transaction(conn, fn tx ->
+        ingest =
+          Arcadic.Bulk.ingest(tx, [
+            %{"@type" => "vertex", "@class" => "SessionBatch", "@id" => "a"}
+          ])
+
+        Arcadic.rollback(tx, ingest)
+      end)
+
+    assert {:ok, [%{"n" => 0}]} =
+             Arcadic.query(conn, "SELECT count(*) AS n FROM SessionBatch", %{}, language: "sql")
+
+    assert {:error, {:error, %Error{reason: :transaction_unsupported}}} = result
+  end
+
+  test "HTTP bulk ingest reports a persisted prefix when a later record fails", %{conn: conn} do
+    Arcadic.command!(conn, "CREATE VERTEX TYPE PartialBatch", %{}, language: "sql")
+    Arcadic.command!(conn, "CREATE EDGE TYPE PartialLink", %{}, language: "sql")
+
+    assert {:error, %Error{http_status: 400} = error} =
+             Arcadic.Bulk.ingest(
+               conn,
+               [
+                 %{"@type" => "vertex", "@class" => "PartialBatch", "@id" => "a"},
+                 %{"@type" => "vertex", "@class" => "PartialBatch", "@id" => "b"},
+                 %{
+                   "@type" => "edge",
+                   "@class" => "PartialLink",
+                   "@from" => "a",
+                   "@to" => "missing"
+                 }
+               ],
+               commit_every: 1
+             )
+
+    assert Map.get(error, :batch_progress) == %{
+             partial_commit: true,
+             vertices_created: 2,
+             edges_created: 0
+           }
+
+    assert {:ok, [%{"n" => 2}]} =
+             Arcadic.query(conn, "SELECT count(*) AS n FROM PartialBatch", %{}, language: "sql")
   end
 end
