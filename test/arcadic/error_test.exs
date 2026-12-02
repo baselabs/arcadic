@@ -132,7 +132,11 @@ defmodule Arcadic.ErrorTest do
                Error.from_grpc_status(10, trailers, nil)
 
       assert %Error{reason: :partial_commit} =
-               Error.from_grpc_status(10, [{"arcadedb-session-partial-commit", "true"} | trailers], nil)
+               Error.from_grpc_status(
+                 10,
+                 [{"arcadedb-session-partial-commit", "true"} | trailers],
+                 nil
+               )
 
       progress = %{partial_commit: true, vertices_created: 1, edges_created: 0}
 

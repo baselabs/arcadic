@@ -80,10 +80,9 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
     @behaviour Arcadic.Transport
 
     alias Arcadic.{Conn, Error, TransportError}
-    alias Arcadic.Transport.Grpc.ChannelPool
+    alias Arcadic.Transport.Grpc.{ChannelPool, Client}
 
     alias Com.Arcadedb.Grpc.{
-      ArcadeDbAdminService,
       ArcadeDbService,
       BeginTransactionRequest,
       BulkInsertRequest,
@@ -167,15 +166,13 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
         transaction: transaction_context(conn)
       }
 
-      with_channel(conn, fn ch ->
-        case ArcadeDbService.Stub.execute_query(ch, req, rpcopts(conn, opts)) do
-          {:ok, resp} ->
-            {:ok, resp.results |> Enum.flat_map(& &1.records) |> Enum.map(&decode_record/1)}
+      case Client.unary(conn, :execute_query, req, rpcopts(conn, opts)) do
+        {:ok, resp} ->
+          {:ok, resp.results |> Enum.flat_map(& &1.records) |> Enum.map(&decode_record/1)}
 
-          {:error, e} ->
-            {:error, map_error(e)}
-        end
-      end)
+        {:error, e} ->
+          {:error, map_error(e)}
+      end
     end
 
     defp run_command(conn, stmt, encoded, lang, opts) do
@@ -189,13 +186,11 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
         transaction: transaction_context(conn)
       }
 
-      with_channel(conn, fn ch ->
-        case ArcadeDbService.Stub.execute_command(ch, req, rpcopts(conn, opts)) do
-          {:ok, %{success: true} = resp} -> {:ok, Enum.map(resp.records, &decode_record/1)}
-          {:ok, %{success: false}} -> {:error, %Error{reason: :command_failed}}
-          {:error, e} -> {:error, map_error(e)}
-        end
-      end)
+      case Client.unary(conn, :execute_command, req, rpcopts(conn, opts)) do
+        {:ok, %{success: true} = resp} -> {:ok, Enum.map(resp.records, &decode_record/1)}
+        {:ok, %{success: false}} -> {:error, %Error{reason: :command_failed}}
+        {:error, e} -> {:error, map_error(e)}
+      end
     end
 
     def explain(conn, _, _) when not is_struct(conn, Conn),
@@ -220,12 +215,10 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
         transaction: transaction_context(conn)
       }
 
-      with_channel(conn, fn ch ->
-        case ArcadeDbService.Stub.execute_query(ch, req, rpcopts(conn, opts)) do
-          {:ok, resp} -> {:ok, plan_from_rows(resp)}
-          {:error, e} -> {:error, map_error(e)}
-        end
-      end)
+      case Client.unary(conn, :execute_query, req, rpcopts(conn, opts)) do
+        {:ok, resp} -> {:ok, plan_from_rows(resp)}
+        {:error, e} -> {:error, map_error(e)}
+      end
     end
 
     defp plan_from_rows(resp) do
@@ -484,12 +477,10 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
         rows: grpc_rows
       }
 
-      with_channel(conn, fn ch ->
-        case ArcadeDbService.Stub.bulk_insert(ch, req, rpcopts(conn, opts)) do
-          {:ok, %InsertSummary{} = s} -> {:ok, insert_summary_to_map(s)}
-          {:error, e} -> {:error, map_error(e)}
-        end
-      end)
+      case Client.unary(conn, :bulk_insert, req, rpcopts(conn, opts)) do
+        {:ok, %InsertSummary{} = s} -> {:ok, insert_summary_to_map(s)}
+        {:error, e} -> {:error, map_error(e)}
+      end
     end
 
     # InsertStream (client-streaming): send the rows as `size`-sized InsertChunks, `last: true` on the
@@ -610,13 +601,11 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
         transaction: transaction_context(conn)
       }
 
-      with_channel(conn, fn ch ->
-        case ArcadeDbService.Stub.create_record(ch, req, rpcopts(conn, opts)) do
-          {:ok, %{rid: rid}} when is_binary(rid) and rid != "" -> {:ok, rid}
-          {:ok, _} -> {:error, %Error{reason: :server_error}}
-          {:error, e} -> {:error, map_error(e)}
-        end
-      end)
+      case Client.unary(conn, :create_record, req, rpcopts(conn, opts)) do
+        {:ok, %{rid: rid}} when is_binary(rid) and rid != "" -> {:ok, rid}
+        {:ok, _} -> {:error, %Error{reason: :unexpected_response}}
+        {:error, e} -> {:error, map_error(e)}
+      end
     end
 
     def lookup_record(conn, _, _) when not is_struct(conn, Conn),
@@ -631,11 +620,9 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
         transaction: transaction_context(conn)
       }
 
-      with_channel(conn, fn ch ->
-        ch
-        |> ArcadeDbService.Stub.lookup_by_rid(req, rpcopts(conn, opts))
-        |> lookup_result()
-      end)
+      conn
+      |> Client.unary(:lookup_by_rid, req, rpcopts(conn, opts))
+      |> lookup_result()
     end
 
     # An absent record surfaces EITHER as `found: false` OR a NOT_FOUND gRPC status (deleted rid) —
@@ -675,13 +662,11 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
         transaction: transaction_context(conn)
       }
 
-      with_channel(conn, fn ch ->
-        case ArcadeDbService.Stub.update_record(ch, req, rpcopts(conn, opts)) do
-          {:ok, %{success: true}} -> :ok
-          {:ok, _} -> {:error, %Error{reason: :server_error}}
-          {:error, e} -> {:error, map_error(e)}
-        end
-      end)
+      case Client.unary(conn, :update_record, req, rpcopts(conn, opts)) do
+        {:ok, %{success: true}} -> :ok
+        {:ok, _} -> {:error, %Error{reason: :unexpected_response}}
+        {:error, e} -> {:error, map_error(e)}
+      end
     end
 
     def delete_record(conn, _, _) when not is_struct(conn, Conn),
@@ -696,13 +681,11 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
         transaction: transaction_context(conn)
       }
 
-      with_channel(conn, fn ch ->
-        case ArcadeDbService.Stub.delete_record(ch, req, rpcopts(conn, opts)) do
-          {:ok, %{success: true}} -> :ok
-          {:ok, _} -> {:error, %Error{reason: :server_error}}
-          {:error, e} -> {:error, map_error(e)}
-        end
-      end)
+      case Client.unary(conn, :delete_record, req, rpcopts(conn, opts)) do
+        {:ok, %{success: true}} -> :ok
+        {:ok, _} -> {:error, %Error{reason: :unexpected_response}}
+        {:error, e} -> {:error, map_error(e)}
+      end
     end
 
     # Value-free: an unencodable property value → {:error, :invalid_record}, no echo (Rule 3).
@@ -740,13 +723,11 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
         isolation: isolation(opts[:isolation])
       }
 
-      with_channel(conn, fn ch ->
-        case ArcadeDbService.Stub.begin_transaction(ch, req, rpcopts(conn, opts)) do
-          {:ok, %{transaction_id: id}} when is_binary(id) and id != "" -> {:ok, id}
-          {:ok, _} -> {:error, %Error{reason: :transaction_error}}
-          {:error, e} -> {:error, map_error(e)}
-        end
-      end)
+      case Client.unary(conn, :begin_transaction, req, rpcopts(conn, opts)) do
+        {:ok, %{transaction_id: id}} when is_binary(id) and id != "" -> {:ok, id}
+        {:ok, _} -> {:error, %Error{reason: :transaction_error}}
+        {:error, e} -> {:error, map_error(e)}
+      end
     end
 
     def commit(conn) when not is_struct(conn, Conn),
@@ -759,22 +740,19 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
         credentials: credentials(conn)
       }
 
-      with_channel(conn, fn ch ->
-        case ArcadeDbService.Stub.commit_transaction(ch, req, rpcopts(conn, [])) do
-          {:ok, %{success: true}} ->
-            :ok
+      case Client.unary(conn, :commit_transaction, req, rpcopts(conn, [])) do
+        {:ok, %{success: true, committed: true}} ->
+          :ok
 
-          {:ok, _} ->
-            {:error, %Error{reason: :transaction_error}}
+        {:ok, %{success: true, committed: false}} ->
+          {:error, %TransportError{reason: :outcome_unknown}}
 
-          # Commit uses ABORTED for retryable transaction conflicts.
-          {:error, %GRPC.RPCError{status: 10}} ->
-            {:error, %Error{reason: :concurrent_modification}}
+        {:ok, _} ->
+          {:error, %Error{reason: :transaction_error}}
 
-          {:error, e} ->
-            {:error, map_error(e)}
-        end
-      end)
+        {:error, e} ->
+          {:error, map_error(e)}
+      end
     end
 
     def commit(%Conn{}), do: {:error, %Error{reason: :transaction_error}}
@@ -789,13 +767,11 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
         credentials: credentials(conn)
       }
 
-      with_channel(conn, fn ch ->
-        case ArcadeDbService.Stub.rollback_transaction(ch, req, rpcopts(conn, [])) do
-          {:ok, %{success: true}} -> :ok
-          {:ok, _} -> {:error, %Error{reason: :transaction_error}}
-          {:error, e} -> {:error, map_error(e)}
-        end
-      end)
+      case Client.unary(conn, :rollback_transaction, req, rpcopts(conn, [])) do
+        {:ok, %{success: true}} -> :ok
+        {:ok, _} -> {:error, %Error{reason: :transaction_error}}
+        {:error, e} -> {:error, map_error(e)}
+      end
     end
 
     def rollback(%Conn{}), do: {:error, %Error{reason: :transaction_error}}
@@ -807,14 +783,12 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
     # metadata; live-proven: metadata-only → Unauthenticated) ---
     @impl true
     def list_databases(%Conn{} = conn) do
-      with_channel(conn, fn ch ->
-        req = %ListDatabasesRequest{credentials: credentials(conn)}
+      req = %ListDatabasesRequest{credentials: credentials(conn)}
 
-        case ArcadeDbAdminService.Stub.list_databases(ch, req, rpcopts(conn, [])) do
-          {:ok, %{databases: dbs}} -> {:ok, dbs}
-          {:error, e} -> {:error, map_error(e)}
-        end
-      end)
+      case Client.unary(conn, :list_databases, req, rpcopts(conn, [])) do
+        {:ok, %{databases: dbs}} -> {:ok, dbs}
+        {:error, e} -> {:error, map_error(e)}
+      end
     end
 
     def database_exists?(conn, _) when not is_struct(conn, Conn),
@@ -822,14 +796,12 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
 
     @impl true
     def database_exists?(%Conn{} = conn, name) do
-      with_channel(conn, fn ch ->
-        req = %ExistsDatabaseRequest{credentials: credentials(conn), name: name}
+      req = %ExistsDatabaseRequest{credentials: credentials(conn), name: name}
 
-        case ArcadeDbAdminService.Stub.exists_database(ch, req, rpcopts(conn, [])) do
-          {:ok, %{exists: exists}} -> {:ok, exists}
-          {:error, e} -> {:error, map_error(e)}
-        end
-      end)
+      case Client.unary(conn, :exists_database, req, rpcopts(conn, [])) do
+        {:ok, %{exists: exists}} -> {:ok, exists}
+        {:error, e} -> {:error, map_error(e)}
+      end
     end
 
     def database_info(conn) when not is_struct(conn, Conn),
@@ -837,24 +809,22 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
 
     @impl true
     def database_info(%Conn{} = conn) do
-      with_channel(conn, fn ch ->
-        req = %GetDatabaseInfoRequest{credentials: credentials(conn), name: conn.database}
+      req = %GetDatabaseInfoRequest{credentials: credentials(conn), name: conn.database}
 
-        case ArcadeDbAdminService.Stub.get_database_info(ch, req, rpcopts(conn, [])) do
-          {:ok, info} ->
-            {:ok,
-             %{
-               database: info.database,
-               type: info.type,
-               records: info.records,
-               classes: info.classes,
-               size_bytes: info.size_bytes
-             }}
+      case Client.unary(conn, :get_database_info, req, rpcopts(conn, [])) do
+        {:ok, info} ->
+          {:ok,
+           %{
+             database: info.database,
+             type: info.type,
+             records: info.records,
+             classes: info.classes,
+             size_bytes: info.size_bytes
+           }}
 
-          {:error, e} ->
-            {:error, map_error(e)}
-        end
-      end)
+        {:error, e} ->
+          {:error, map_error(e)}
+      end
     end
 
     def server_command(conn, _) when not is_struct(conn, Conn),
@@ -919,36 +889,30 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
     end
 
     defp admin_create_database(conn, name) do
-      with_channel(conn, fn ch ->
-        req = %CreateDatabaseRequest{credentials: credentials(conn), name: name}
+      req = %CreateDatabaseRequest{credentials: credentials(conn), name: name}
 
-        case ArcadeDbAdminService.Stub.create_database(ch, req, rpcopts(conn, [])) do
-          {:ok, _} -> {:ok, %{}}
-          {:error, e} -> {:error, map_error(e)}
-        end
-      end)
+      case Client.unary(conn, :create_database, req, rpcopts(conn, [])) do
+        {:ok, _} -> {:ok, %{}}
+        {:error, e} -> {:error, map_error(e)}
+      end
     end
 
     defp admin_drop_database(conn, name) do
-      with_channel(conn, fn ch ->
-        req = %DropDatabaseRequest{credentials: credentials(conn), name: name}
+      req = %DropDatabaseRequest{credentials: credentials(conn), name: name}
 
-        case ArcadeDbAdminService.Stub.drop_database(ch, req, rpcopts(conn, [])) do
-          {:ok, _} -> {:ok, %{}}
-          {:error, e} -> {:error, map_error(e)}
-        end
-      end)
+      case Client.unary(conn, :drop_database, req, rpcopts(conn, [])) do
+        {:ok, _} -> {:ok, %{}}
+        {:error, e} -> {:error, map_error(e)}
+      end
     end
 
     defp admin_server_info(conn) do
-      with_channel(conn, fn ch ->
-        req = %GetServerInfoRequest{credentials: credentials(conn)}
+      req = %GetServerInfoRequest{credentials: credentials(conn)}
 
-        case ArcadeDbAdminService.Stub.get_server_info(ch, req, rpcopts(conn, [])) do
-          {:ok, info} -> {:ok, server_info_to_map(info)}
-          {:error, e} -> {:error, map_error(e)}
-        end
-      end)
+      case Client.unary(conn, :get_server_info, req, rpcopts(conn, [])) do
+        {:ok, info} -> {:ok, server_info_to_map(info)}
+        {:error, e} -> {:error, map_error(e)}
+      end
     end
 
     # String-keyed map matching what `Server.info` returns from the HTTP `/api/v1/server` body.
@@ -967,16 +931,15 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
     defp ping(conn) do
       # Ping is on the ADMIN service, which authenticates by the body `credentials` field
       # (the data service uses `x-arcade-*` metadata — verified live). So Ping carries creds.
-      with_channel(conn, fn ch ->
-        case ArcadeDbAdminService.Stub.ping(
-               ch,
-               %PingRequest{credentials: credentials(conn)},
-               rpcopts(conn, [])
-             ) do
-          {:ok, %{ok: ok}} -> {:ok, ok}
-          {:error, e} -> {:error, map_error(e)}
-        end
-      end)
+      case Client.unary(
+             conn,
+             :ping,
+             %PingRequest{credentials: credentials(conn)},
+             rpcopts(conn, [])
+           ) do
+        {:ok, %{ok: ok}} -> {:ok, ok}
+        {:error, e} -> {:error, map_error(e)}
+      end
     end
 
     defp with_channel(conn, fun) do
@@ -1361,6 +1324,8 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
 
     # --- error mapping (value-free: an atom reason, never the wire message) ---
 
+    defp map_error(%Error{} = error), do: error
+    defp map_error(%TransportError{} = error), do: error
     defp map_error(%GRPC.RPCError{status: status}), do: error_for_status(status)
     defp map_error(_), do: %TransportError{reason: :grpc_error}
 
