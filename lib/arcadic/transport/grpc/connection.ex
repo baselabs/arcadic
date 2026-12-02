@@ -5,7 +5,7 @@
 if Code.ensure_loaded?(Protobuf) do
   defmodule Arcadic.Transport.Grpc.Connection do
     @moduledoc false
-    use GenServer
+    @behaviour :gen_server
 
     alias Arcadic.{Error, TransportError}
     alias Arcadic.Transport.Grpc.{Client, Response}
