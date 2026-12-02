@@ -80,10 +80,9 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
     @behaviour Arcadic.Transport
 
     alias Arcadic.{Conn, Error, TransportError}
-    alias Arcadic.Transport.Grpc.{ChannelPool, Client}
+    alias Arcadic.Transport.Grpc.Client
 
     alias Com.Arcadedb.Grpc.{
-      ArcadeDbService,
       BeginTransactionRequest,
       BulkInsertRequest,
       CommitTransactionRequest,
@@ -170,8 +169,8 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
         {:ok, resp} ->
           {:ok, resp.results |> Enum.flat_map(& &1.records) |> Enum.map(&decode_record/1)}
 
-        {:error, e} ->
-          {:error, map_error(e)}
+        {:error, _} = error ->
+          error
       end
     end
 
@@ -189,7 +188,7 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
       case Client.unary(conn, :execute_command, req, rpcopts(conn, opts)) do
         {:ok, %{success: true} = resp} -> {:ok, Enum.map(resp.records, &decode_record/1)}
         {:ok, %{success: false}} -> {:error, %Error{reason: :command_failed}}
-        {:error, e} -> {:error, map_error(e)}
+        {:error, _} = error -> error
       end
     end
 
@@ -217,7 +216,7 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
 
       case Client.unary(conn, :execute_query, req, rpcopts(conn, opts)) do
         {:ok, resp} -> {:ok, plan_from_rows(resp)}
-        {:error, e} -> {:error, map_error(e)}
+        {:error, _} = error -> error
       end
     end
 
@@ -254,78 +253,14 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
           transaction: transaction_context(conn)
         }
 
-        # TRULY lazy end-to-end (matching HTTP/Bolt): the connect and the server-cursor open run
-        # on the FIRST pull (Stream.map over a one-element list defers open_cursor/3), so a
-        # stream that is never enumerated never connects and never opens a server cursor — an
-        # abandoned return value leaks nothing. Connect/open errors surface at enumeration (a
-        # raise, the same shape as HTTP's mid-stream page errors); the inner transform's
-        # after-fun runs on drain and early halt, cancelling a pooled stream and releasing the
-        # channel, so the cursor lives exactly the consume window.
+        messages = Client.cursor(conn, :stream_query, req, rpcopts(conn, opts))
+
         {:ok,
-         [{:open, conn, req, opts}]
-         |> Stream.map(fn {:open, conn, req, opts} -> open_cursor(conn, req, opts) end)
-         |> Stream.flat_map(fn cursor -> cursor_rows(cursor) end)}
+         Stream.flat_map(messages, fn
+           {:ok, %{records: records}} -> Enum.map(records, &decode_record/1)
+           {:error, _} = error -> [error]
+         end)}
       end
-    end
-
-    defp open_cursor(conn, req, opts) do
-      case connect(conn) do
-        {:ok, ch, mode} ->
-          try do
-            case ArcadeDbService.Stub.stream_query(ch, req, rpcopts(conn, opts)) do
-              {:ok, grpc_stream} -> %{ch: ch, mode: mode, stream: grpc_stream}
-              {:error, e} -> raise map_error(e)
-            end
-          rescue
-            # A raise DURING the cursor open (e.g. an encode failure on metadata/credentials)
-            # must still release the acquired channel — the downstream finalizer is not
-            # installed yet — and must surface typed + value-free with the ORIGINAL
-            # stacktrace, never the raw raise whose message can echo the offending value.
-            e ->
-              release(ch, mode)
-              :erlang.raise(:error, map_or_value_free(e), __STACKTRACE__)
-          end
-
-        {:error, e} ->
-          raise e
-      end
-    end
-
-    # Already-typed arcadic errors pass through; anything else (an encoder raise) becomes a
-    # value-free typed error — never the raw raise whose message echoes the value.
-    defp map_or_value_free(%Error{} = e), do: e
-    defp map_or_value_free(_), do: %Error{reason: :invalid_params}
-
-    # The inner, ELEMENT-driven transform over the wire stream: each wire batch maps to its
-    # decoded rows; the after-fun closes the cursor (cancel a pooled stream, release the channel)
-    # on drain AND early halt.
-    defp cursor_rows(%{ch: ch, mode: mode, stream: gs}) do
-      Stream.transform(gs, fn -> :ok end, &stream_reducer/2, fn :ok ->
-        close_cursor(%{ch: ch, mode: mode, stream: gs})
-      end)
-    end
-
-    defp stream_reducer({:ok, %{records: recs}}, acc),
-      do: {Enum.map(recs, &decode_record/1), acc}
-
-    defp stream_reducer({:error, e}, acc), do: {[{:error, map_error(e)}], acc}
-
-    # Early halt on a POOLED channel must CANCEL the in-flight server stream (RST_STREAM): the
-    # channel survives for other calls, and without the cancel the half-consumed cursor keeps
-    # draining server-side under the stream's :infinity deadline. On a fully-drained stream (and
-    # on a per-call channel, which disconnects) it is a harmless best-effort.
-    defp close_cursor(%{ch: ch, mode: mode, stream: stream}) do
-      if mode == :pooled, do: cancel_stream(stream)
-      release(ch, mode)
-    end
-
-    defp cancel_stream(stream) do
-      _ = GRPC.Stub.cancel(stream)
-      :ok
-    rescue
-      _ -> :ok
-    catch
-      _, _ -> :ok
     end
 
     def batch_ingest(conn, _, _) when not is_struct(conn, Conn),
@@ -356,16 +291,10 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
         records: records
       }
 
-      with_channel(conn, fn ch ->
-        stream = ArcadeDbService.Stub.graph_batch_load(ch, rpcopts(conn, opts))
-        GRPC.Stub.send_request(stream, chunk, end_stream: true)
-
-        case GRPC.Stub.recv(stream) do
-          {:ok, %GraphBatchResult{} = r} -> {:ok, graph_result_to_http_shape(r)}
-          {:ok, _other} -> {:error, %Error{reason: :server_error}}
-          {:error, e} -> {:error, map_error(e)}
-        end
-      end)
+      case Client.upload(conn, :graph_batch_load, [chunk], rpcopts(conn, opts)) do
+        {:ok, %GraphBatchResult{} = result} -> {:ok, graph_result_to_http_shape(result)}
+        {:error, _} = error -> error
+      end
     end
 
     defp ndjson_to_graph_records(ndjson) do
@@ -479,7 +408,7 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
 
       case Client.unary(conn, :bulk_insert, req, rpcopts(conn, opts)) do
         {:ok, %InsertSummary{} = s} -> {:ok, insert_summary_to_map(s)}
-        {:error, e} -> {:error, map_error(e)}
+        {:error, _} = error -> error
       end
     end
 
@@ -490,30 +419,23 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
       chunks = Enum.chunk_every(grpc_rows, max(size, 1))
       last_index = length(chunks) - 1
 
-      with_channel(conn, fn ch ->
-        stream = ArcadeDbService.Stub.insert_stream(ch, rpcopts(conn, opts))
-
+      requests =
         chunks
         |> Enum.with_index()
-        |> Enum.each(fn {chunk_rows, i} ->
-          last? = i == last_index
-
-          msg = %InsertChunk{
+        |> Enum.map(fn {chunk_rows, index} ->
+          %InsertChunk{
             database: conn.database,
             credentials: credentials(conn),
             options: opts_msg,
             rows: chunk_rows,
-            last: last?
+            last: index == last_index
           }
-
-          GRPC.Stub.send_request(stream, msg, end_stream: last?)
         end)
 
-        case GRPC.Stub.recv(stream) do
-          {:ok, %InsertSummary{} = s} -> {:ok, insert_summary_to_map(s)}
-          {:error, e} -> {:error, map_error(e)}
-        end
-      end)
+      case Client.upload(conn, :insert_stream, requests, rpcopts(conn, opts)) do
+        {:ok, %InsertSummary{} = summary} -> {:ok, insert_summary_to_map(summary)}
+        {:error, _} = error -> error
+      end
     end
 
     defp encode_rows(rows) do
@@ -604,7 +526,7 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
       case Client.unary(conn, :create_record, req, rpcopts(conn, opts)) do
         {:ok, %{rid: rid}} when is_binary(rid) and rid != "" -> {:ok, rid}
         {:ok, _} -> {:error, %Error{reason: :unexpected_response}}
-        {:error, e} -> {:error, map_error(e)}
+        {:error, _} = error -> error
       end
     end
 
@@ -630,12 +552,8 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
     defp lookup_result({:ok, %{found: true, record: rec}}), do: {:ok, decode_record(rec)}
     defp lookup_result({:ok, %{found: false}}), do: {:ok, nil}
 
-    defp lookup_result({:error, e}) do
-      case map_error(e) do
-        %Error{reason: :not_found} -> {:ok, nil}
-        err -> {:error, err}
-      end
-    end
+    defp lookup_result({:error, %Error{reason: :not_found}}), do: {:ok, nil}
+    defp lookup_result({:error, _} = error), do: error
 
     def update_record(conn, _, _, _) when not is_struct(conn, Conn),
       do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
@@ -665,7 +583,7 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
       case Client.unary(conn, :update_record, req, rpcopts(conn, opts)) do
         {:ok, %{success: true}} -> :ok
         {:ok, _} -> {:error, %Error{reason: :unexpected_response}}
-        {:error, e} -> {:error, map_error(e)}
+        {:error, _} = error -> error
       end
     end
 
@@ -684,7 +602,7 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
       case Client.unary(conn, :delete_record, req, rpcopts(conn, opts)) do
         {:ok, %{success: true}} -> :ok
         {:ok, _} -> {:error, %Error{reason: :unexpected_response}}
-        {:error, e} -> {:error, map_error(e)}
+        {:error, _} = error -> error
       end
     end
 
@@ -726,7 +644,7 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
       case Client.unary(conn, :begin_transaction, req, rpcopts(conn, opts)) do
         {:ok, %{transaction_id: id}} when is_binary(id) and id != "" -> {:ok, id}
         {:ok, _} -> {:error, %Error{reason: :transaction_error}}
-        {:error, e} -> {:error, map_error(e)}
+        {:error, _} = error -> error
       end
     end
 
@@ -750,8 +668,8 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
         {:ok, _} ->
           {:error, %Error{reason: :transaction_error}}
 
-        {:error, e} ->
-          {:error, map_error(e)}
+        {:error, _} = error ->
+          error
       end
     end
 
@@ -770,7 +688,7 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
       case Client.unary(conn, :rollback_transaction, req, rpcopts(conn, [])) do
         {:ok, %{success: true}} -> :ok
         {:ok, _} -> {:error, %Error{reason: :transaction_error}}
-        {:error, e} -> {:error, map_error(e)}
+        {:error, _} = error -> error
       end
     end
 
@@ -787,7 +705,7 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
 
       case Client.unary(conn, :list_databases, req, rpcopts(conn, [])) do
         {:ok, %{databases: dbs}} -> {:ok, dbs}
-        {:error, e} -> {:error, map_error(e)}
+        {:error, _} = error -> error
       end
     end
 
@@ -800,7 +718,7 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
 
       case Client.unary(conn, :exists_database, req, rpcopts(conn, [])) do
         {:ok, %{exists: exists}} -> {:ok, exists}
-        {:error, e} -> {:error, map_error(e)}
+        {:error, _} = error -> error
       end
     end
 
@@ -822,8 +740,8 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
              size_bytes: info.size_bytes
            }}
 
-        {:error, e} ->
-          {:error, map_error(e)}
+        {:error, _} = error ->
+          error
       end
     end
 
@@ -893,7 +811,7 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
 
       case Client.unary(conn, :create_database, req, rpcopts(conn, [])) do
         {:ok, _} -> {:ok, %{}}
-        {:error, e} -> {:error, map_error(e)}
+        {:error, _} = error -> error
       end
     end
 
@@ -902,7 +820,7 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
 
       case Client.unary(conn, :drop_database, req, rpcopts(conn, [])) do
         {:ok, _} -> {:ok, %{}}
-        {:error, e} -> {:error, map_error(e)}
+        {:error, _} = error -> error
       end
     end
 
@@ -911,7 +829,7 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
 
       case Client.unary(conn, :get_server_info, req, rpcopts(conn, [])) do
         {:ok, info} -> {:ok, server_info_to_map(info)}
-        {:error, e} -> {:error, map_error(e)}
+        {:error, _} = error -> error
       end
     end
 
@@ -938,158 +856,8 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
              rpcopts(conn, [])
            ) do
         {:ok, %{ok: ok}} -> {:ok, ok}
-        {:error, e} -> {:error, map_error(e)}
+        {:error, _} = error -> error
       end
-    end
-
-    defp with_channel(conn, fun) do
-      case connect(conn) do
-        {:ok, ch, mode} ->
-          try do
-            fun.(ch)
-          after
-            release(ch, mode)
-          end
-
-        {:error, e} ->
-          {:error, e}
-      end
-    end
-
-    # When the caller-supervised ChannelPool is running, reuse its shared endpoint channel; otherwise
-    # open a fresh per-call channel (the default). `connect/1` returns the MODE (`:pooled | :per_call`)
-    # so `release/2` mirrors the SAME decision even if the pool starts/stops/crashes between connect and
-    # release: a pooled channel is left open (the pool owns its lifetime), a per-call channel is
-    # disconnected. Deciding at release-time instead would leak a per-call channel (pool started midway)
-    # or tear a shared channel out from concurrent callers (pool crashed midway).
-    defp connect(%Conn{} = conn) do
-      if pool_running?() do
-        ChannelPool.checkout(endpoint_key(conn), fn -> raw_connect(conn, 1) end)
-        |> map_pool_error()
-        |> tag_mode(:pooled)
-      else
-        tag_mode(raw_connect(conn, 1), :per_call)
-      end
-    end
-
-    # The pool reports {:error, :pool_stopped} when it was shut down between the connect
-    # and the registration (the channel was already disconnected by the pool) — typed here.
-    defp map_pool_error({:error, :pool_stopped}),
-      do: {:error, %TransportError{reason: :unavailable}}
-
-    defp map_pool_error(other), do: other
-
-    defp tag_mode({:ok, ch}, mode), do: {:ok, ch, mode}
-    defp tag_mode({:error, _} = err, _mode), do: err
-
-    defp release(_ch, :pooled), do: :ok
-    defp release(ch, :per_call), do: safe_disconnect(ch)
-
-    defp pool_running?, do: Process.whereis(ChannelPool) != nil
-
-    defp endpoint_key(%Conn{} = conn) do
-      uri = URI.parse(conn.base_url)
-      # The trust selection is part of the pool key: a channel is established under ONE trust
-      # anchor, so conns with different trust configs must never share it (fail-closed must
-      # not become first-conn-wins through the pool). Sorted for a stable identity.
-      trust = conn.transport_options |> Keyword.take([:cacertfile, :cacerts]) |> Enum.sort()
-      {uri.host || "localhost", uri.port || 50_051, tls?(conn, uri), trust}
-    end
-
-    # Retry the channel open ONCE on a TRANSIENT failure only. A fresh HTTP/2 connection can race
-    # the first connect on a cold socket; the retry (no RPC has run, so nothing has a side
-    # effect yet) makes the per-call path stable under connect churn. A DETERMINISTIC failure
-    # (TLS verification against an untrusted CA) must not burn a second full connect timeout on
-    # the same dead end — hence the :unavailable-only transient test.
-    defp raw_connect(%Conn{} = conn, retries) do
-      uri = URI.parse(conn.base_url)
-      endpoint = "#{uri.host || "localhost"}:#{uri.port || 50_051}"
-      # grpc 1.x defaults to the gun adapter; pin mint explicitly — it is already a runtime
-      # dependency via req and carries no open advisories (gun 2.5.0 does, unpatched upstream).
-      with {:ok, opts} <- connect_opts(conn) do
-        open_channel(endpoint, opts, conn, retries)
-      end
-    end
-
-    defp open_channel(endpoint, opts, conn, retries) do
-      case GRPC.Stub.connect(endpoint, opts) do
-        {:ok, ch} -> {:ok, ch}
-        {:error, reason} -> retry_or_fail(conn, reason, retries)
-      end
-    end
-
-    defp retry_or_fail(conn, reason, retries) do
-      if retries > 0 and transient?(reason, conn) do
-        Process.sleep(25)
-        raw_connect(conn, retries - 1)
-      else
-        {:error, %TransportError{reason: :connect_failed}}
-      end
-    end
-
-    defp connect_opts(%Conn{} = conn) do
-      uri = URI.parse(conn.base_url)
-      base = [adapter: GRPC.Client.Adapters.Mint]
-
-      if tls?(conn, uri) do
-        case tls_credential(conn) do
-          {:ok, cred} -> {:ok, [{:cred, cred} | base]}
-          {:error, _} = err -> err
-        end
-      else
-        {:ok, base}
-      end
-    end
-
-    # A connect failure is the cold-socket/network-churn class worth one bounded retry: the
-    # pinned MINT adapter reports connect failures as binary strings (e.g. "Error while
-    # opening connection: ...") or atoms, and the lib maps some to :unavailable — that is
-    # true for TLS endpoints too (refusal/timeout reach us the same way, so the TLS branch
-    # must not be treated as always-deterministic). Accepted cost: a genuinely deterministic
-    # TLS failure (untrusted CA) pays one extra connect timeout once, bounded by the single
-    # retry; losing the transient retry on a down TLS host would be worse.
-    defp transient?(reason, %Conn{} = _conn) do
-      match?(%GRPC.RPCError{status: 14}, reason) or is_binary(reason) or is_atom(reason)
-    end
-
-    # TLS is enabled by a secure URL scheme (`grpcs://`, `grpc+tls://`, `https://`) or an explicit
-    # `transport_options: [tls: true]`. Plaintext otherwise — the endpoint is credential-bearing, so
-    # prefer a secure scheme in production. When on, TLS ALWAYS verifies the server certificate
-    # (fail-closed): `verify: :verify_peer` is hardcoded, never `verify_none`. The trust store is
-    # the OS store by default; a caller MAY select a private CA via `transport_options:
-    # [cacertfile: path]` (or `cacerts: der_list`) — an ALLOWLIST merge, so a caller can choose
-    # what to trust but can never downgrade verification itself.
-    defp tls?(%Conn{} = conn, %URI{scheme: scheme}),
-      do:
-        scheme in ["grpcs", "grpc+tls", "https"] or
-          Keyword.get(conn.transport_options, :tls, false)
-
-    defp tls_credential(%Conn{} = conn) do
-      case Keyword.take(conn.transport_options, [:cacertfile, :cacerts]) do
-        [] ->
-          {:ok,
-           GRPC.Credential.new(
-             ssl: [verify: :verify_peer, depth: 3] ++ [cacerts: :public_key.cacerts_get()]
-           )}
-
-        [_] = single ->
-          {:ok, GRPC.Credential.new(ssl: [verify: :verify_peer, depth: 3] ++ single)}
-
-        # Both present would let OTP :ssl precedence silently pick one trust store over the
-        # other — reject the ambiguity value-free as a TYPED error (never a raise: the caller
-        # may be connecting through the ChannelPool, where an argument raise crashes the caller).
-        _ ->
-          {:error,
-           %Error{
-             reason: :invalid_transport_options,
-             message: "pass at most one of :cacertfile or :cacerts in :transport_options"
-           }}
-      end
-    end
-
-    defp safe_disconnect(ch) do
-      _ = GRPC.Stub.disconnect(ch)
-      :ok
     end
 
     defp metadata(%Conn{} = conn) do
@@ -1323,19 +1091,5 @@ if Code.ensure_loaded?(Protobuf) and Code.ensure_loaded?(GRPC.Service) do
     end
 
     # --- error mapping (value-free: an atom reason, never the wire message) ---
-
-    defp map_error(%Error{} = error), do: error
-    defp map_error(%TransportError{} = error), do: error
-    defp map_error(%GRPC.RPCError{status: status}), do: error_for_status(status)
-    defp map_error(_), do: %TransportError{reason: :grpc_error}
-
-    defp error_for_status(16), do: %Error{reason: :unauthorized}
-    defp error_for_status(3), do: %Error{reason: :invalid_statement}
-    defp error_for_status(5), do: %Error{reason: :not_found}
-    defp error_for_status(7), do: %Error{reason: :forbidden}
-    defp error_for_status(13), do: %Error{reason: :server_error}
-    defp error_for_status(14), do: %TransportError{reason: :unavailable}
-    defp error_for_status(4), do: %TransportError{reason: :timeout}
-    defp error_for_status(_), do: %TransportError{reason: :grpc_error}
   end
 end

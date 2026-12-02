@@ -55,6 +55,12 @@ if Code.ensure_loaded?(Protobuf) do
       end
     end
 
+    def cursor(conn, operation, request, opts),
+      do: Arcadic.Transport.Grpc.Stream.cursor(conn, Map.fetch!(@rpc, operation), request, opts)
+
+    def upload(conn, operation, requests, opts),
+      do: Arcadic.Transport.Grpc.Stream.upload(conn, Map.fetch!(@rpc, operation), requests, opts)
+
     def endpoint(%Conn{} = conn) do
       uri = URI.parse(conn.base_url)
       host = uri.host || "localhost"
