@@ -30,17 +30,23 @@ defmodule Arcadic.Migrator do
   In-flight DDL can still complete after a connection loss. Use the supplied
   connection for each synchronous statement, including any recovery checks.
 
-  `status/3` and `interrupted/2` read the ledger without acquiring the lease or
-  creating or upgrading the ledger. `status/3` refuses while a marker exists
-  in the selected history. Use `interrupted/2` to list its versions.
+  `history/2`, `status/3`, and `interrupted/2` read without acquiring the
+  lease or creating or upgrading the ledger. `status/3` refuses while a marker
+  exists in the selected history. Use `history/2` to inspect the recorded state.
   """
 
-  alias Arcadic.{Conn, Error, MigrationSource, Opts}
+  alias Arcadic.{Conn, Error, MigrationSource, Opts, Server, TransportError}
   alias Arcadic.Migrator.{Lease, Ledger}
   alias Arcadic.Transport.Bolt
 
   @type source :: module() | [module()]
   @type result :: {:ok, non_neg_integer()} | {:error, term()}
+
+  @typedoc "A recorded migration and its completed or interrupted state."
+  @type history_entry :: %{version: pos_integer(), status: :applied | :up_started | :down_started}
+
+  @typedoc "The inclusive rollback floor (zero if unset) and entries in version order."
+  @type history :: %{floor: non_neg_integer(), entries: [history_entry()]}
 
   @lease_ms 60_000
   @common_opts [:namespace, :lease_ms]
@@ -51,7 +57,7 @@ defmodule Arcadic.Migrator do
     with_history(conn, source, opts, fn context, modules, rows ->
       with {:ok, recovering} <- recoverable(modules, rows),
            :ok <- floor_for_range(rows, down_rows(recovering)),
-           :ok <- preflight(context, reversal_modules([], recovering)),
+           :ok <- preflight(context.conn, reversal_modules([], recovering)),
            :ok <- recover(context, recovering) do
         resumed = up_versions(recovering)
         applied = Enum.map(done_rows(rows), & &1.version) ++ resumed
@@ -64,14 +70,30 @@ defmodule Arcadic.Migrator do
   @spec status(Conn.t(), source(), keyword()) ::
           {:ok, [{pos_integer(), :up | :down}]} | {:error, term()}
   def status(conn, source, opts \\ []) do
-    validate_conn!(conn)
-
-    with {:ok, modules} <- MigrationSource.ordered(source_modules!(source)),
+    with {:ok, modules} <- ordered_source(conn, source),
          {:ok, rows} <- read_state(conn, opts),
          :ok <- refuse_interrupted(rows) do
       applied = MapSet.new(done_rows(rows), & &1.version)
 
       {:ok, Enum.map(modules, &migration_status(&1.version(), applied))}
+    end
+  end
+
+  @doc """
+  Read the selected namespace's applied and interrupted history and rollback floor.
+
+  Pass `:namespace` to select a stream (defaults to `"default"`). Legacy
+  rows belong to the default stream. This read takes no lease and neither
+  creates nor upgrades the ledger.
+  """
+  @spec history(Conn.t(), keyword()) ::
+          {:ok, history()}
+          | {:error,
+             Error.t() | TransportError.t() | {:duplicate_migration_versions, [integer()]}}
+  def history(conn, opts \\ []) do
+    with {:ok, rows} <- read_state(conn, opts) do
+      entries = for row <- rows, row.version > 0, do: history_entry(row)
+      {:ok, %{floor: rollback_floor(rows), entries: entries}}
     end
   end
 
@@ -125,19 +147,56 @@ defmodule Arcadic.Migrator do
   preflighted newest first before any reversal. The baseline floor is inclusive.
   """
   @spec rollback(Conn.t(), source(), pos_integer() | keyword()) :: result()
-  def rollback(conn, source, target \\ 1)
+  def rollback(conn, source, target \\ 1) do
+    {target, opts} = rollback_options!(target)
 
-  def rollback(conn, source, steps) when is_integer(steps) and steps > 0,
-    do: rollback(conn, source, steps: steps)
-
-  def rollback(conn, source, opts) do
-    Opts.validate_keys!(opts, [:to, :steps | @common_opts])
-    target = rollback_target!(Keyword.take(opts, [:to, :steps]))
-
-    with_history(conn, source, Keyword.take(opts, @common_opts), fn context, modules, rows ->
+    with_history(conn, source, opts, fn context, modules, rows ->
       reverse(context, modules, rows, target)
     end)
   end
+
+  @doc """
+  Run the reversal checks for the same source and target as `rollback/3`.
+
+  Reads the selected history and runs the selected read-only preflight callbacks,
+  passing through their errors. It takes no lease, writes no history, and runs
+  neither reversal nor recovery. Rollback prepares the ledger and repeats the
+  reversal checks under its lease.
+  """
+  @spec preflight_rollback(Conn.t(), source(), pos_integer() | keyword()) ::
+          :ok | {:error, term()}
+  def preflight_rollback(conn, source, target \\ 1) do
+    {target, opts} = rollback_options!(target)
+
+    with {:ok, modules} <- ordered_source(conn, source),
+         {:ok, rows} <- read_state(conn, opts),
+         {:ok, _range, _recovering} <- prepare_reversal(conn, modules, rows, target) do
+      :ok
+    end
+  end
+
+  @doc """
+  Check whether the migration state permits dropping the database in `conn`.
+
+  Any positive rollback floor or interrupted marker in any namespace blocks the
+  drop. An absent database passes. This read takes no lease and creates no state.
+  Use `drop_database/1` to repeat the check under the lease and perform the drop.
+  """
+  @spec preflight_drop_database(Conn.t()) ::
+          :ok | {:error, atom() | Error.t() | TransportError.t()}
+  def preflight_drop_database(conn), do: with_existing_database(conn, &check_drop_history/1)
+
+  @doc """
+  Drop the database in `conn` under its database-wide migration lease.
+
+  Supply a session-free, admin-capable HTTP or gRPC connection. Every namespace
+  must have a zero rollback floor and no interrupted migration. A missing database
+  returns `:ok`. Unsupported transports return an `Arcadic.Error` with reason
+  `:not_supported`. Coordinate separately with callers that administer the
+  database outside the migrator.
+  """
+  @spec drop_database(Conn.t()) :: :ok | {:error, atom() | Error.t() | TransportError.t()}
+  def drop_database(conn), do: with_existing_database(conn, &drop_with_lease/1)
 
   @doc "Reverse the entire history under one lease, then apply the registered migrations."
   @spec reset(Conn.t(), source(), keyword()) :: result()
@@ -180,6 +239,74 @@ defmodule Arcadic.Migrator do
   defp migration_status(version, applied) do
     {version, if(MapSet.member?(applied, version), do: :up, else: :down)}
   end
+
+  defp history_entry(%{version: version, status: status}),
+    do: %{version: version, status: history_status(status)}
+
+  defp history_status("up_started"), do: :up_started
+  defp history_status("down_started"), do: :down_started
+  defp history_status(status) when status in [nil, "done"], do: :applied
+
+  defp with_existing_database(conn, fun) do
+    validate_session_free!(conn)
+
+    with :ok <- validate_drop_transport(conn),
+         {:ok, exists?} <- database_exists(conn) do
+      if exists?, do: confirm_missing(fun.(conn), conn), else: :ok
+    end
+  end
+
+  defp validate_drop_transport(%Conn{transport: Bolt}), do: drop_not_supported()
+
+  defp validate_drop_transport(%Conn{transport: transport}) do
+    if Code.ensure_loaded?(transport) and
+         function_exported?(transport, :database_exists?, 2) and
+         function_exported?(transport, :server_command, 2),
+       do: :ok,
+       else: drop_not_supported()
+  end
+
+  defp drop_not_supported do
+    {:error, %Error{reason: :not_supported, message: "transport does not support database drops"}}
+  end
+
+  defp database_exists(conn), do: redact_admin_error(Server.database_exists?(conn, conn.database))
+
+  defp confirm_missing({:error, %Error{reason: reason}} = error, conn)
+       when reason in [:database_not_found, :not_found] do
+    if database_exists(conn) == {:ok, false}, do: :ok, else: error
+  end
+
+  defp confirm_missing(result, _conn), do: result
+
+  defp check_drop_history(conn) do
+    case Ledger.read_drop_blocker(conn) do
+      {:ok, []} -> :ok
+      {:ok, [%{version: 0} | _]} -> drop_floor_error()
+      {:ok, [_ | _]} -> interrupted_error()
+      {:error, _} = error -> error
+    end
+  end
+
+  defp drop_floor_error do
+    {:error, %Error{reason: :rollback_floor, message: "database has a migration baseline floor"}}
+  end
+
+  defp drop_with_lease(conn) do
+    # Verify ownership on the server in the same transaction as the ledger read.
+    # The server-level drop itself requires the original, session-free connection.
+    with_lease(conn, @lease_ms, fn guarded, lease, _fence ->
+      with :ok <- Lease.fenced(lease, &check_drop_history/1),
+           :ok <- Lease.check(guarded) do
+        redact_admin_error(Server.drop_database(conn, conn.database))
+      end
+    end)
+  end
+
+  defp redact_admin_error({:error, %Error{} = error}),
+    do: {:error, %{error | detail: nil, message: nil}}
+
+  defp redact_admin_error(result), do: result
 
   defp baseline_prefix(context, modules, rows, version, asserted, verify) do
     prefix = Enum.take_while(modules, &(&1.version() <= version))
@@ -249,14 +376,20 @@ defmodule Arcadic.Migrator do
   end
 
   defp reverse(context, modules, rows, target) do
+    with {:ok, range, recovering} <- prepare_reversal(context.conn, modules, rows, target),
+         :ok <- recover(context, recovering) do
+      remaining = range_after_recovery(range, recovering, context.fence)
+      run_down(context, remaining, length(down_rows(recovering)))
+    end
+  end
+
+  defp prepare_reversal(conn, modules, rows, target) do
     with :ok <- floor_for_target(rows, target),
          {:ok, recovering} <- recoverable(modules, rows),
          {:ok, range} <- rollback_range(modules, rows, target),
          :ok <- floor_for_range(rows, range ++ down_rows(recovering)),
-         :ok <- preflight(context, reversal_modules(range, recovering)),
-         :ok <- recover(context, recovering) do
-      remaining = range_after_recovery(range, recovering, context.fence)
-      run_down(context, remaining, length(down_rows(recovering)))
+         :ok <- preflight(conn, reversal_modules(range, recovering)) do
+      {:ok, range, recovering}
     end
   end
 
@@ -356,10 +489,10 @@ defmodule Arcadic.Migrator do
     for {_mod, %{status: "up_started", version: version}} <- recovering, do: version
   end
 
-  defp preflight(context, modules) do
+  defp preflight(conn, modules) do
     each(modules, fn mod ->
       if function_exported?(mod, :preflight_down, 1),
-        do: callback_result(mod.preflight_down(context.conn)),
+        do: callback_result(mod.preflight_down(conn)),
         else: :ok
     end)
   end
@@ -431,11 +564,14 @@ defmodule Arcadic.Migrator do
   end
 
   defp with_history(conn, source, opts, fun) do
-    validate_conn!(conn)
-
-    with {:ok, ordered} <- MigrationSource.ordered(source_modules!(source)) do
+    with {:ok, ordered} <- ordered_source(conn, source) do
       with_state(conn, opts, fn context, rows -> fun.(context, ordered, rows) end)
     end
+  end
+
+  defp ordered_source(conn, source) do
+    validate_conn!(conn)
+    MigrationSource.ordered(source_modules!(source))
   end
 
   defp source_modules!(registry) when is_atom(registry),
@@ -454,8 +590,17 @@ defmodule Arcadic.Migrator do
   defp with_state(conn, opts, fun) do
     {namespace, lease_ms} = state_options!(conn, opts)
 
+    with_lease(conn, lease_ms, fn guarded, lease, fence ->
+      with :ok <- Ledger.prepare(guarded, lease),
+           {:ok, rows} <- Ledger.read(guarded, namespace) do
+        fun.(%{conn: guarded, lease: lease, namespace: namespace, fence: fence}, rows)
+      end
+    end)
+  end
+
+  defp with_lease(conn, lease_ms, fun) do
     case Lease.start(conn, lease_ms) do
-      {:ok, lease} -> run_locked(conn, lease, namespace, fun)
+      {:ok, lease} -> run_locked(conn, lease, fun)
       {:error, {:shutdown, error}} -> {:error, error}
       {:error, _} -> invalid_state("could not start the migration lease")
     end
@@ -470,12 +615,9 @@ defmodule Arcadic.Migrator do
     {namespace, lease_ms}
   end
 
-  defp run_locked(conn, lease, namespace, fun) do
-    with {:ok, table, fence} <- Lease.fence(lease),
-         guarded = %{conn | migration_lease: table},
-         :ok <- Ledger.prepare(guarded, lease),
-         {:ok, rows} <- Ledger.read(guarded, namespace) do
-      fun.(%{conn: guarded, lease: lease, namespace: namespace, fence: fence}, rows)
+  defp run_locked(conn, lease, fun) do
+    with {:ok, table, fence} <- Lease.fence(lease) do
+      fun.(%{conn | migration_lease: table}, lease, fence)
     end
   rescue
     error in Error ->
@@ -490,12 +632,14 @@ defmodule Arcadic.Migrator do
     raise ArgumentError, "migrator requires a SQL-capable connection"
   end
 
-  defp validate_conn!(%Conn{session_id: nil, migration_lease: nil}), do: :ok
+  defp validate_conn!(conn), do: validate_session_free!(conn)
 
-  defp validate_conn!(%Conn{}),
+  defp validate_session_free!(%Conn{session_id: nil, migration_lease: nil}), do: :ok
+
+  defp validate_session_free!(%Conn{}),
     do: raise(ArgumentError, "migrator requires a session-free connection outside a migration")
 
-  defp validate_conn!(_),
+  defp validate_session_free!(_),
     do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
 
   defp validate_options!(namespace, lease_ms) do
@@ -506,6 +650,13 @@ defmodule Arcadic.Migrator do
     unless is_integer(lease_ms) and lease_ms in 1..4_294_967_295 do
       raise ArgumentError, "migration lease duration must be a positive millisecond count"
     end
+  end
+
+  defp rollback_options!(steps) when is_integer(steps) and steps > 0, do: {{:steps, steps}, []}
+
+  defp rollback_options!(opts) do
+    Opts.validate_keys!(opts, [:to, :steps | @common_opts])
+    {rollback_target!(Keyword.take(opts, [:to, :steps])), Keyword.take(opts, @common_opts)}
   end
 
   defp rollback_target!([]), do: {:steps, 1}

@@ -19,8 +19,9 @@ creates a unique index that requires both namespace and version. Resolve any
 reported duplicate ledger versions before retrying. Keep every applied version
 registered when running a reset.
 
-Use `status/3` and `interrupted/2` to inspect legacy and upgraded ledgers
-without taking the lease or writing data.
+Use `Arcadic.Migrator.history/2` to inspect the applied and interrupted
+entries and the rollback floor for a namespace. Legacy rows appear in the
+default namespace. The read leaves the ledger and lease untouched.
 
 ## Apply a history
 
@@ -79,11 +80,27 @@ existing data or schema. All selected preflights run before any reversal.
 For schema-only migrations, account for schema objects the interrupted
 attempt may already have removed.
 
+Use `Arcadic.Migrator.preflight_rollback/3` to check a rollback target or
+step count before applying it. It reads the selected namespace and runs the
+same reversal checks as rollback. Rollback repeats those checks under the
+lease before changing the schema or data.
+
 To adopt an existing schema, call `Arcadic.Migrator.baseline/4` with the
 version that matches it. Run your live schema check in the `:verify` callback
 so the check and recording use the same lease. Verify any data effects
 separately and pass their versions in `:assert_applied`. The resulting
 floor prevents reversing the adopted history.
+
+## Drop a migration-managed database
+
+Use an admin-capable HTTP or gRPC connection scoped to the database.
+`Arcadic.Migrator.preflight_drop_database/1` checks every migration
+namespace without taking the lease. A positive rollback floor or an
+interrupted migration in any namespace blocks the drop.
+
+`Arcadic.Migrator.drop_database/1` takes the database-wide migration
+lease, checks those conditions again, and drops the database. It returns
+`:ok` if the database is already absent.
 
 ## Recover an interrupted attempt
 

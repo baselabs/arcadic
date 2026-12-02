@@ -7,6 +7,7 @@ defmodule Arcadic.MigratorTest do
 
   alias Arcadic.{Conn, Error, Migrator}
   alias Arcadic.Migrator.Lease
+  alias Arcadic.Transport.Bolt
 
   defmodule V1 do
     def version, do: 1
@@ -50,8 +51,20 @@ defmodule Arcadic.MigratorTest do
     assert_raise ArgumentError, ~r/session/, fn -> Migrator.rollback(tx, Registry) end
     assert_raise ArgumentError, ~r/session/, fn -> Migrator.reset(tx, Registry) end
     assert_raise ArgumentError, ~r/session/, fn -> Migrator.status(tx, Registry) end
+    assert_raise ArgumentError, ~r/session/, fn -> Migrator.history(tx) end
     assert_raise ArgumentError, ~r/session/, fn -> Migrator.interrupted(tx) end
+    assert_raise ArgumentError, ~r/session/, fn -> Migrator.preflight_rollback(tx, Registry) end
+    assert_raise ArgumentError, ~r/session/, fn -> Migrator.preflight_drop_database(tx) end
+    assert_raise ArgumentError, ~r/session/, fn -> Migrator.drop_database(tx) end
     assert_raise ArgumentError, ~r/session/, fn -> Migrator.resolve(tx, 1, :applied) end
     assert_raise ArgumentError, ~r/session/, fn -> Migrator.baseline(tx, Registry, 1, []) end
+  end
+
+  test "database drop requires an admin-capable transport" do
+    conn = Conn.new("http://arcade.invalid", "mydb", auth: {"root", "x"})
+    bolt = %{conn | transport: Bolt}
+
+    assert {:error, %Error{reason: :not_supported}} = Migrator.preflight_drop_database(bolt)
+    assert {:error, %Error{reason: :not_supported}} = Migrator.drop_database(bolt)
   end
 end

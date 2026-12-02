@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Read-only migration history and rollback preflight, plus database-wide drop
+  preflight and a guarded drop under the migration lease.
+
 ## [3.0.0] - 2026-12-02
 
 ### Added

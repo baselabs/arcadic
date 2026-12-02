@@ -45,7 +45,7 @@ defmodule Arcadic.Migration do
   @callback down(Conn.t()) :: :ok | {:error, term()}
   @doc "Whether either direction can safely replay after partially applied schema changes."
   @callback schema_only?() :: boolean()
-  @doc "Check whether the migration can be reversed, without changing schema or data."
+  @doc "Check if reversal is safe. Read only and return value-free errors."
   @callback preflight_down(Conn.t()) :: :ok | {:error, term()}
 
   @optional_callbacks schema_only?: 0, preflight_down: 1

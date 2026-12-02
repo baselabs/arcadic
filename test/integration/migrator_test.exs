@@ -162,6 +162,11 @@ defmodule Arcadic.Integration.MigratorTest do
 
     assert {:ok, [{1, :up}, {2, :down}]} = Migrator.status(scoped, Registry)
 
+    assert {:ok, %{floor: 0, entries: [%{version: 1, status: :applied}]}} =
+             Migrator.history(scoped)
+
+    assert :ok = Migrator.preflight_rollback(scoped, Registry, to: 0)
+
     assert [%{"count" => 1}] =
              sql!(
                scoped,
@@ -341,6 +346,11 @@ defmodule Arcadic.Integration.MigratorTest do
     scoped = fresh_db(conn)
     modules = [RefusesDown, V2]
     assert {:ok, 2} = Migrator.migrate(scoped, modules)
+    assert {:error, :has_data} = Migrator.preflight_rollback(scoped, modules, to: 0)
+    assert {:error, :has_data} = Migrator.preflight_rollback(scoped, modules, steps: 2)
+    assert :ok = Migrator.preflight_rollback(scoped, modules, 1)
+    assert {:ok, [{1, :up}, {2, :up}]} = Migrator.status(scoped, modules)
+    assert [_] = sql!(scoped, "SELECT FROM schema:types WHERE name = 'Ledger'")
     assert {:error, :has_data} = Migrator.rollback(scoped, modules, to: 0)
     assert {:ok, [{1, :up}, {2, :up}]} = Migrator.status(scoped, modules)
     assert [_] = sql!(scoped, "SELECT FROM schema:types WHERE name = 'Ledger'")
@@ -375,7 +385,13 @@ defmodule Arcadic.Integration.MigratorTest do
              Migrator.rollback(scoped, modules, to: 1)
 
     assert {:error, %Error{reason: :rollback_floor}} =
+             Migrator.preflight_rollback(scoped, modules, to: 1)
+
+    assert {:error, %Error{reason: :rollback_floor}} =
              Migrator.rollback(scoped, modules, 1)
+
+    assert {:error, %Error{reason: :rollback_floor}} =
+             Migrator.preflight_rollback(scoped, modules, 1)
 
     assert {:error, %Error{reason: :rollback_floor}} = Migrator.reset(scoped, modules)
   end
@@ -427,16 +443,22 @@ defmodule Arcadic.Integration.MigratorTest do
     def down(_conn), do: {:error, :down_failed}
   end
 
-  test "fresh status and interrupted leave the ledger and lease types absent", %{conn: conn} do
+  test "fresh migration reads leave the ledger and lease types absent", %{conn: conn} do
     scoped = fresh_db(conn)
     assert {:ok, [{1, :down}, {2, :down}]} = Migrator.status(scoped, Registry)
     assert {:ok, []} = Migrator.interrupted(scoped)
+    assert {:ok, %{floor: 0, entries: []}} = Migrator.history(scoped)
+    assert :ok = Migrator.preflight_rollback(scoped, Registry)
+    assert :ok = Migrator.preflight_drop_database(scoped)
 
     assert [] =
              sql!(
                scoped,
                "SELECT FROM schema:types WHERE name IN ['_arcadic_migrations', '_arcadic_migration_lock']"
              )
+
+    assert :ok = Migrator.drop_database(scoped)
+    assert {:ok, false} = Server.database_exists?(scoped, scoped.database)
   end
 
   test "an up exception and down error preserve their markers for reconciliation", %{conn: conn} do
@@ -446,6 +468,11 @@ defmodule Arcadic.Integration.MigratorTest do
     assert_raise RuntimeError, "up failed", fn -> Migrator.migrate(scoped, modules) end
     assert {:ok, [12]} = Migrator.interrupted(scoped)
     assert {:error, %Error{reason: :interrupted_migration}} = Migrator.status(scoped, modules)
+
+    assert {:error, %Error{reason: :interrupted_migration}} =
+             Migrator.preflight_rollback(scoped, modules)
+
+    assert {:error, %Error{reason: :interrupted_migration}} = Migrator.rollback(scoped, modules)
     assert :ok = Migrator.resolve(scoped, 12, :applied)
     assert {:error, %Error{reason: :invalid_state}} = Migrator.resolve(scoped, 12, :not_applied)
 
@@ -468,6 +495,11 @@ defmodule Arcadic.Integration.MigratorTest do
     sql!(scoped, "UPDATE _arcadic_migrations SET status = 'up_started' WHERE version = 11")
     :ok = Replayable.down(scoped)
     Process.put(Replayable, self())
+
+    assert :ok = Migrator.preflight_rollback(scoped, modules, 1)
+    refute_received {:replayed, _}
+    assert {:ok, [11]} = Migrator.interrupted(scoped)
+
     assert {:ok, 1} = Migrator.rollback(scoped, modules, 1)
     assert_replayed_in_order([:up, :down])
     Process.delete(Replayable)
@@ -487,9 +519,95 @@ defmodule Arcadic.Integration.MigratorTest do
   test "reset refuses a version missing from the registry before running any down", %{conn: conn} do
     scoped = fresh_db(conn)
     assert {:ok, 2} = Migrator.migrate(scoped, [V1, Replayable])
+
+    assert {:error, %Error{reason: :invalid_state}} =
+             Migrator.preflight_rollback(scoped, [Replayable], to: 0)
+
+    assert {:error, %Error{reason: :invalid_state}} =
+             Migrator.rollback(scoped, [Replayable], to: 0)
+
     assert {:error, %Error{reason: :invalid_state}} = Migrator.reset(scoped, [Replayable])
     assert {:ok, [{1, :up}, {11, :up}]} = Migrator.status(scoped, [V1, Replayable])
     assert [_] = sql!(scoped, "SELECT FROM schema:types WHERE name = 'ReplayableEffect'")
+  end
+
+  test "history returns the selected stream's floor and both marker directions", %{conn: conn} do
+    scoped = fresh_db(conn)
+    assert {:ok, 1} = Migrator.baseline(scoped, [V1], 1, namespace: "other", assert_applied: [1])
+    assert {:ok, 2} = Migrator.migrate(scoped, [V1, V2, Replayable], namespace: "other")
+    assert {:ok, 1} = Migrator.migrate(scoped, [Replayable])
+
+    sql!(scoped, """
+    UPDATE _arcadic_migrations SET status = 'up_started'
+    WHERE namespace = 'other' AND version = 2
+    """)
+
+    sql!(scoped, """
+    UPDATE _arcadic_migrations SET status = 'down_started'
+    WHERE namespace = 'other' AND version = 11
+    """)
+
+    assert Migrator.history(scoped, namespace: "other") ==
+             {:ok,
+              %{
+                floor: 1,
+                entries: [
+                  %{version: 1, status: :applied},
+                  %{version: 2, status: :up_started},
+                  %{version: 11, status: :down_started}
+                ]
+              }}
+
+    assert {:ok, %{floor: 0, entries: [%{version: 11, status: :applied}]}} =
+             Migrator.history(scoped)
+  end
+
+  test "database drop refuses a floor in any stream and releases the lease", %{conn: conn} do
+    scoped = fresh_db(conn)
+    assert {:ok, 1} = Migrator.baseline(scoped, [Replayable], 11, namespace: "other")
+
+    assert {:error, %Error{reason: :rollback_floor}} = Migrator.preflight_drop_database(scoped)
+    assert {:error, %Error{reason: :rollback_floor}} = Migrator.drop_database(scoped)
+    assert {:ok, true} = Server.database_exists?(scoped, scoped.database)
+    assert {:ok, 1} = Migrator.migrate(scoped, [V1])
+  end
+
+  test "database drop refuses any interrupted stream and succeeds after reconciliation", %{
+    conn: conn
+  } do
+    scoped = fresh_db(conn)
+    assert {:ok, 1} = Migrator.migrate(scoped, [Replayable], namespace: "other")
+
+    sql!(scoped, """
+    UPDATE _arcadic_migrations SET status = 'down_started'
+    WHERE namespace = 'other' AND version = 11
+    """)
+
+    assert {:error, %Error{reason: :interrupted_migration}} =
+             Migrator.preflight_drop_database(scoped)
+
+    assert {:error, %Error{reason: :interrupted_migration}} = Migrator.drop_database(scoped)
+    assert {:ok, true} = Server.database_exists?(scoped, scoped.database)
+    assert :ok = Migrator.resolve(scoped, 11, :applied, namespace: "other")
+
+    assert :ok = Migrator.preflight_drop_database(scoped)
+    assert :ok = Migrator.drop_database(scoped)
+    assert {:ok, false} = Server.database_exists?(scoped, scoped.database)
+    assert :ok = Migrator.preflight_drop_database(scoped)
+    assert :ok = Migrator.drop_database(scoped)
+  end
+
+  test "database drop cannot overtake a migration that holds the database lease", %{conn: conn} do
+    scoped = fresh_db(conn)
+    {task, _guarded} = blocked_migration(scoped, 60_000)
+
+    assert {:error, %Error{reason: :migration_locked}} = Migrator.drop_database(scoped)
+    assert {:ok, true} = Server.database_exists?(scoped, scoped.database)
+
+    send(task.pid, :continue)
+    assert {:ok, 1} = Task.await(task)
+    assert :ok = Migrator.drop_database(scoped)
+    assert {:ok, false} = Server.database_exists?(scoped, scoped.database)
   end
 
   test "migration connections refuse async, streaming, and database switching", %{conn: conn} do
@@ -845,6 +963,8 @@ if Code.ensure_loaded?(Arcadic.Transport.Grpc) do
       assert {:ok, [{11, :up}]} = Migrator.status(grpc, [Replayable], namespace: "grpc_history")
       assert {:ok, 1} = Migrator.rollback(grpc, [Replayable], namespace: "grpc_history", to: 0)
       assert {:ok, [{11, :down}]} = Migrator.status(grpc, [Replayable], namespace: "grpc_history")
+      assert :ok = Migrator.drop_database(grpc)
+      assert {:ok, false} = Server.database_exists?(http, db)
     end
   end
 end

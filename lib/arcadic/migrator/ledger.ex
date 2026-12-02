@@ -12,6 +12,7 @@ defmodule Arcadic.Migrator.Ledger do
   @default_namespace "default"
   @started ["up_started", "down_started"]
   @statuses [nil, "done"] ++ @started
+  @columns "version, status, holder, generation, floor, asserted_applied"
   @index "CREATE INDEX IF NOT EXISTS ON #{@type_name} (namespace, version) UNIQUE NULL_STRATEGY ERROR"
 
   @type row :: %{
@@ -43,11 +44,31 @@ defmodule Arcadic.Migrator.Ledger do
           | {:error,
              Error.t() | TransportError.t() | {:duplicate_migration_versions, [integer()]}}
   def read(conn, namespace) do
+    with_ledger(conn, fn -> read_rows(conn, namespace) end)
+  end
+
+  @spec read_drop_blocker(Conn.t()) :: {:ok, [row()]} | {:error, Error.t() | TransportError.t()}
+  def read_drop_blocker(conn), do: with_ledger(conn, fn -> read_blocker(conn) end)
+
+  defp read_blocker(conn) do
+    # Filter before applying the limit, so unrelated history cannot hide a blocker.
+    statement = """
+    SELECT version, status, floor FROM #{@type_name}
+    WHERE version IS NULL OR version <= :floor_version OR (status IS NOT NULL AND status <> :done)
+    ORDER BY version LIMIT 1
+    """
+
+    with {:ok, rows} <- query(conn, statement, %{"floor_version" => 0, "done" => "done"}) do
+      decode_rows(rows)
+    end
+  end
+
+  defp with_ledger(conn, read) do
     with {:ok, types} <-
            query(conn, "SELECT name FROM schema:types WHERE name = :name", %{"name" => @type_name}) do
       case types do
         [] -> {:ok, []}
-        [_] -> read_rows(conn, namespace)
+        [_] -> read.()
         _ -> {:error, %Error{reason: :unexpected_response, message: "invalid ledger type lookup"}}
       end
     end
@@ -63,7 +84,7 @@ defmodule Arcadic.Migrator.Ledger do
            query(
              conn,
              """
-             SELECT version, status, holder, generation, floor, asserted_applied
+             SELECT #{@columns}
              FROM #{@type_name} WHERE #{filter} ORDER BY version
              """,
              %{"namespace" => namespace}
@@ -301,7 +322,7 @@ defmodule Arcadic.Migrator.Ledger do
 
   defp query(conn, statement, params) do
     conn
-    |> Arcadic.query(statement, params, language: "sql")
+    |> Arcadic.query(statement, params, language: "sql", limit: -1)
     |> redact_error()
   end
 
