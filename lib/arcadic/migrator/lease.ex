@@ -22,6 +22,9 @@ defmodule Arcadic.Migrator.Lease do
   end
 
   @spec check(Conn.t()) :: :ok | {:error, Error.t()}
+  def check(conn) when not is_struct(conn, Conn),
+    do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
+
   def check(%Conn{migration_lease: nil}), do: :ok
 
   def check(%Conn{migration_lease: table}) do
