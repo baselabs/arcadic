@@ -4,324 +4,512 @@
 
 defmodule Arcadic.Migrator do
   @moduledoc """
-  Runs `Arcadic.Migration`s in order and tracks applied versions in the
-  `_arcadic_migrations` document type. Tenant-blind: it runs DDL/DML and records
-  integer versions — no tenant, scope, or Ash concept. Assumes single-process,
-  deploy-time execution (like every migration tool); it does not take an advisory
-  lock, so do not run two migrators concurrently against one database.
+  Runs ordered ArcadeDB migrations and records their state in a durable ledger.
 
-  ## Crash recovery (the marker contract)
+  Use an HTTP or gRPC connection outside a transaction. Each operation holds
+  one database-wide lease from ledger preparation through its final transition.
+  The lease renews during callbacks. A held lease returns `:migration_locked`.
+  A lost lease prevents the next guarded statement and ledger transition.
 
-  A session rollback discards transactional row writes and preserves DDL.
-  A statement error leaves the session open. The migrator uses a durable
-  marker row because it cannot commit schema changes and version recording
-  atomically:
+  ## History and crash recovery
 
-      up:   INSERT {version, status: "up_started"} → mod.up/1 → UPDATE status "done"
-      down: UPDATE status "down_started"            → mod.down/1 → DELETE the row
+  Pass a registry module or a list of migration modules. The `:namespace` option
+  selects a history stream (default `"default"`). The first operation upgrades
+  old history into the default stream and creates its compound unique index.
+  Duplicate versions return `{:error, {:duplicate_migration_versions, versions}}`.
 
-  The marker is removed ONLY by successful finalization or an explicit `resolve/3` —
-  NEVER by an error cleanup. An error return (or raise, or a lost connection) after
-  any committed statement proves nothing about what was applied, so the marker stays
-  and the next `migrate/2`/`rollback/3`/`reset/2`/`status/2` REFUSES with
-  `{:error, %Arcadic.Error{reason: :interrupted_migration}}` (value-free — run
-  `interrupted/1` to see which versions are stuck) instead of silently re-running a
-  possibly half-applied migration. The operator inspects schema AND data (including
-  outstanding follow-on work), then records the established outcome with
-  `resolve(conn, version, :applied | :not_applied)`.
+  The migrator commits an `up_started` or `down_started` marker before calling
+  the migration. Only a successful callback finalizes the attempt. An error or
+  process exit leaves the marker. A process that dies with a command in flight
+  leaves its lease to expire. `:lease_ms` sets its duration (default 60 seconds).
 
-  Idempotent migrations (`IF NOT EXISTS` / `IF EXISTS`) remain RECOMMENDED — see
-  `Arcadic.Migration`'s example — but the marker, not author discipline, is the
-  safety mechanism.
+  `migrate/3`, `rollback/3` and `reset/3` replay the recorded direction only for
+  migrations declaring `c:Arcadic.Migration.schema_only?/0`. For other migrations,
+  inspect schema and data and record the established outcome with `resolve/3`.
+  In-flight DDL can still complete after a connection loss. Use the supplied
+  connection for each synchronous statement, including any recovery checks.
 
-  Rows written before this contract (no `status` property) read as `done` at read
-  time — no backfill write; legacy databases migrate transparently.
-
-  Every entry point rejects a session-scoped conn (value-free `ArgumentError`): the
-  marker writes are autocommit by construction, and a caller's `transaction/3`
-  rollback would discard the marker while keeping the DDL.
+  `status/3` refuses while any marker exists. Use `interrupted/2` to list its
+  versions.
   """
 
-  alias Arcadic.Conn
+  alias Arcadic.{Conn, Error, MigrationSource, Opts}
+  alias Arcadic.Migrator.{Lease, Ledger}
 
-  def migrate(conn, _) when not is_struct(conn, Conn),
-    do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
+  @type source :: module() | [module()]
+  @type result :: {:ok, non_neg_integer()} | {:error, term()}
 
-  @type_name "_arcadic_migrations"
-  @started_statuses ["up_started", "down_started"]
+  @lease_ms 60_000
+  @common_opts [:namespace, :lease_ms]
 
-  @doc "Run all pending migrations (up). Returns `{:ok, count_run}`."
-  @spec migrate(Conn.t(), module()) :: {:ok, non_neg_integer()} | {:error, Exception.t() | term()}
-  def migrate(%Conn{session_id: sid} = conn, registry) when is_atom(registry) do
-    reject_session!(sid)
-
-    with :ok <- ensure_type(conn),
-         {:ok, state} <- read_state(conn),
-         :ok <- refuse_if_interrupted(state) do
-      run_up(conn, pending_migrations(registry.migrations(), state.applied), 0)
-    end
-  end
-
-  @doc """
-  Status of each registered migration: `{version, :up | :down}`, ascending. Refuses
-  (`:interrupted_migration`) while an interrupted migration marker exists.
-  """
-  @spec status(Conn.t(), module()) ::
-          {:ok, [{pos_integer(), :up | :down}]} | {:error, Exception.t()}
-  def status(conn, _) when not is_struct(conn, Conn),
-    do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
-
-  def status(%Conn{session_id: sid} = conn, registry) when is_atom(registry) do
-    reject_session!(sid)
-
-    with :ok <- ensure_type(conn),
-         {:ok, state} <- read_state(conn),
-         :ok <- refuse_if_interrupted(state) do
-      statuses =
-        registry.migrations()
-        |> Enum.sort_by(& &1.version())
-        |> Enum.map(fn mod ->
-          {mod.version(), if(mod.version() in state.applied, do: :up, else: :down)}
-        end)
-
-      {:ok, statuses}
-    end
-  end
-
-  @doc "Registered migrations not yet applied, ascending by version (pure)."
-  @spec pending_migrations([module()], [integer()]) :: [module()]
-  def pending_migrations(mods, applied) do
-    mods
-    |> Enum.sort_by(& &1.version())
-    |> Enum.reject(fn mod -> mod.version() in applied end)
-  end
-
-  def interrupted(conn) when not is_struct(conn, Conn),
-    do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
-
-  @doc """
-  The versions with an interrupted marker (`up_started`/`down_started`), ascending —
-  the structured reader for a `:interrupted_migration` refusal (the refusal itself is
-  value-free; this is where the stuck versions surface to the operator).
-  """
-  @spec interrupted(Conn.t()) :: {:ok, [integer()]} | {:error, Exception.t()}
-  def interrupted(%Conn{session_id: sid} = conn) do
-    reject_session!(sid)
-
-    with :ok <- ensure_type(conn),
-         {:ok, state} <- read_state(conn) do
-      {:ok, Enum.sort(state.interrupted)}
-    end
-  end
-
-  def resolve(conn, _, _) when not is_struct(conn, Conn),
-    do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
-
-  @doc """
-  Record the operator's established outcome for an interrupted migration:
-  `:applied` (the migration's effects are in — finalizes the marker as `done`) or
-  `:not_applied` (nothing of it remains — deletes the tracking row). Direction-agnostic
-  by design: reconciliation expresses the RESULTING applied/unapplied state, so both a
-  crashed `up` that never landed and a crashed `down` that never reversed resolve the
-  same way. Requires an existing interrupted marker and a verified (non-zero-row)
-  transition; value-free errors.
-  """
-  @spec resolve(Conn.t(), integer(), :applied | :not_applied) :: :ok | {:error, Exception.t()}
-  def resolve(%Conn{session_id: sid} = conn, version, outcome)
-      when is_integer(version) and outcome in [:applied, :not_applied] do
-    reject_session!(sid)
-
-    with :ok <- ensure_type(conn),
-         {:ok, state} <- read_state(conn),
-         :ok <- require_interrupted(state, version) do
-      case outcome do
-        :applied ->
-          tracked_count(conn, "UPDATE #{@type_name} SET status = :s WHERE version = :v", %{
-            "v" => version,
-            "s" => "done"
-          })
-
-        :not_applied ->
-          tracked_count(conn, "DELETE FROM #{@type_name} WHERE version = :v", %{"v" => version})
+  @doc "Apply pending migrations in ascending order and return the number applied."
+  @spec migrate(Conn.t(), source(), keyword()) :: result()
+  def migrate(conn, source, opts \\ []) do
+    with_history(conn, source, opts, fn context, modules, rows ->
+      with {:ok, recovering} <- recoverable(modules, rows),
+           :ok <- floor_for_range(rows, down_rows(recovering)),
+           :ok <- preflight(context, reversal_modules([], recovering)),
+           :ok <- recover(context, recovering) do
+        resumed = up_versions(recovering)
+        applied = Enum.map(done_rows(rows), & &1.version) ++ resumed
+        run_up(context, pending_migrations(modules, applied), length(resumed))
       end
-      |> verified_transition()
+    end)
+  end
+
+  @doc "Return each registered migration's recorded status, ascending by version."
+  @spec status(Conn.t(), source(), keyword()) ::
+          {:ok, [{pos_integer(), :up | :down}]} | {:error, term()}
+  def status(conn, source, opts \\ []) do
+    with_history(conn, source, opts, fn _context, modules, rows ->
+      with :ok <- refuse_interrupted(rows) do
+        applied = MapSet.new(done_rows(rows), & &1.version)
+
+        {:ok,
+         Enum.map(modules, fn mod ->
+           version = mod.version()
+           {version, if(MapSet.member?(applied, version), do: :up, else: :down)}
+         end)}
+      end
+    end)
+  end
+
+  @doc "Return pending modules in ascending version order, without contacting ArcadeDB."
+  @spec pending_migrations([module()], [integer()]) :: [module()]
+  def pending_migrations(modules, applied) do
+    applied = MapSet.new(applied)
+
+    modules
+    |> Enum.sort_by(& &1.version())
+    |> Enum.reject(&MapSet.member?(applied, &1.version()))
+  end
+
+  @doc "List the namespace's interrupted versions in ascending order."
+  @spec interrupted(Conn.t(), keyword()) :: {:ok, [pos_integer()]} | {:error, term()}
+  def interrupted(conn, opts \\ []) do
+    with_state(conn, opts, fn _context, rows ->
+      {:ok, for(row <- rows, Ledger.started?(row), do: row.version)}
+    end)
+  end
+
+  @doc """
+  Record an interrupted migration's reconciled outcome.
+
+  Pass `:applied` if its effects are present or `:not_applied` if they are
+  absent. Reconcile partial effects before recording either outcome.
+  """
+  @spec resolve(Conn.t(), integer(), :applied | :not_applied, keyword()) ::
+          :ok | {:error, term()}
+  def resolve(conn, version, outcome, opts \\ []) do
+    unless is_integer(version) and outcome in [:applied, :not_applied] do
+      raise ArgumentError, "resolve requires an integer version and :applied or :not_applied"
+    end
+
+    with_state(conn, opts, fn context, rows ->
+      row = Enum.find(rows, &(&1.version == version and Ledger.started?(&1)))
+
+      case {row, outcome} do
+        {nil, _} -> invalid_state("no interrupted marker for that version")
+        {row, :applied} -> claim(context, row, "done")
+        {row, :not_applied} -> remove_resolved(context, rows, row)
+      end
+    end)
+  end
+
+  @doc """
+  Reverse the last `n` applied migrations or reverse all versions above `:to`.
+
+  Pass a positive integer for the count (default 1), or keyword options with
+  `:to` (a nonnegative version) or `:steps` (a positive count). The range is
+  preflighted newest first before any reversal. The baseline floor is inclusive.
+  """
+  @spec rollback(Conn.t(), source(), pos_integer() | keyword()) :: result()
+  def rollback(conn, source, target \\ 1)
+
+  def rollback(conn, source, steps) when is_integer(steps) and steps > 0,
+    do: rollback(conn, source, steps: steps)
+
+  def rollback(conn, source, opts) do
+    Opts.validate_keys!(opts, [:to, :steps | @common_opts])
+    target = rollback_target!(Keyword.take(opts, [:to, :steps]))
+
+    with_history(conn, source, Keyword.take(opts, @common_opts), fn context, modules, rows ->
+      reverse(context, modules, rows, target)
+    end)
+  end
+
+  @doc "Reverse the entire history under one lease, then apply the registered migrations."
+  @spec reset(Conn.t(), source(), keyword()) :: result()
+  def reset(conn, source, opts \\ []) do
+    with_history(conn, source, opts, fn context, modules, rows ->
+      with {:ok, _} <- reverse(context, modules, rows, {:to, 0}) do
+        run_up(context, modules, 0)
+      end
+    end)
+  end
+
+  @doc """
+  Record a verified history prefix and its inclusive rollback floor in one transaction.
+
+  Pass a registered version. `:assert_applied` lists prefix versions whose effects
+  were confirmed separately. Every migration in the prefix without a schema-only
+  declaration requires an assertion. Returns the number of newly recorded versions.
+
+  The caller is responsible for verifying the live schema. Pass a read-only
+  `:verify` callback returning `:ok` or `{:error, reason}` to do that under the
+  same lease before recording the baseline.
+  """
+  @spec baseline(Conn.t(), source(), pos_integer(), keyword()) :: result()
+  def baseline(conn, source, version, opts) do
+    validate_conn!(conn)
+    Opts.validate_keys!(opts, [:assert_applied, :verify | @common_opts])
+    verify = Keyword.get(opts, :verify, fn _conn -> :ok end)
+    asserted = Keyword.get(opts, :assert_applied, [])
+
+    unless is_integer(version) and version > 0 and is_function(verify, 1) and is_list(asserted) do
+      raise ArgumentError, "baseline requires a positive version, an assertion list, and a verifier"
+    end
+
+    with_history(conn, source, Keyword.take(opts, @common_opts), fn context, modules, rows ->
+      baseline_prefix(context, modules, rows, version, MapSet.new(asserted), verify)
+    end)
+  end
+
+  defp baseline_prefix(context, modules, rows, version, asserted, verify) do
+    prefix = Enum.take_while(modules, &(&1.version() <= version))
+    versions = MapSet.new(prefix, & &1.version())
+
+    with :ok <- refuse_interrupted(rows),
+         :ok <- floor_for_target(rows, {:to, version}),
+         :ok <- validate_baseline(versions, prefix, version, asserted),
+         :ok <- callback_result(verify.(context.conn)) do
+      record_baseline(context, rows, prefix, version, asserted)
     end
   end
 
-  # Total value-free fallback: an invalid version/outcome must RAISE, never match a
-  # session-reject clause that returns :ok on a session-free conn (a silent no-op resolve).
-  def resolve(%Conn{}, _version, _outcome),
-    do: raise(ArgumentError, "resolve/3 requires an integer version and :applied | :not_applied")
+  defp validate_baseline(versions, prefix, version, asserted) do
+    missing =
+      for mod <- prefix,
+          not schema_only?(mod),
+          not MapSet.member?(asserted, mod.version()) do
+        mod.version()
+      end
 
-  @doc "Roll back the last `n` applied migrations (down), newest first. Returns `{:ok, count}`."
-  @spec rollback(Conn.t(), module(), pos_integer()) ::
-          {:ok, non_neg_integer()} | {:error, Exception.t() | term()}
-  def rollback(conn, registry, n \\ 1)
+    cond do
+      not MapSet.member?(versions, version) ->
+        invalid_state("baseline version is missing from the source")
 
-  def rollback(conn, _, _) when not is_struct(conn, Conn),
+      not MapSet.subset?(asserted, versions) ->
+        invalid_state("baseline assertions must name versions in the prefix")
+
+      missing != [] ->
+        {:error, {:unasserted_migration_versions, missing}}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp record_baseline(context, rows, prefix, version, asserted) do
+    applied = Map.new(done_rows(rows), &{&1.version, &1})
+    floor = Enum.find(rows, &(&1.version == 0))
+
+    result =
+      Lease.fenced(context.lease, fn tx ->
+        with :ok <-
+               each(prefix, fn mod ->
+                 record_baseline_version(tx, context, applied, mod.version(), asserted)
+               end) do
+          Ledger.set_floor(tx, context.namespace, floor, version, context.fence)
+        end
+      end)
+
+    with :ok <- result, do: {:ok, length(pending_migrations(prefix, Map.keys(applied)))}
+  end
+
+  defp record_baseline_version(tx, context, applied, version, asserted) do
+    asserted? = MapSet.member?(asserted, version)
+
+    case Map.get(applied, version) do
+      nil ->
+        row = %{Ledger.version_row(version, "done") | asserted?: asserted?}
+        Ledger.insert(tx, context.namespace, row, context.fence)
+
+      %{asserted?: false} = row when asserted? ->
+        Ledger.assert_applied(tx, context.namespace, row, context.fence)
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp reverse(context, modules, rows, target) do
+    with :ok <- floor_for_target(rows, target),
+         {:ok, recovering} <- recoverable(modules, rows),
+         {:ok, range} <- rollback_range(modules, rows, target),
+         :ok <- floor_for_range(rows, range ++ down_rows(recovering)),
+         :ok <- preflight(context, reversal_modules(range, recovering)),
+         :ok <- recover(context, recovering) do
+      remaining = range_after_recovery(range, recovering, context.fence)
+      run_down(context, remaining, length(down_rows(recovering)))
+    end
+  end
+
+  defp rollback_range(modules, rows, target) do
+    by_version = Map.new(modules, &{&1.version(), &1})
+    newest = rows |> Enum.reject(&(&1.version == 0)) |> Enum.reverse()
+
+    case target do
+      {:to, version} ->
+        newest
+        |> Enum.take_while(&(&1.version > version))
+        |> require_modules(by_version)
+
+      {:steps, n} ->
+        range =
+          newest
+          |> Enum.filter(&Map.has_key?(by_version, &1.version))
+          |> Enum.take(n)
+
+        require_modules(range, by_version)
+    end
+  end
+
+  defp require_modules(rows, by_version) do
+    if Enum.all?(rows, &Map.has_key?(by_version, &1.version)) do
+      {:ok, Enum.map(rows, &{Map.fetch!(by_version, &1.version), &1})}
+    else
+      invalid_state("rollback range includes a version missing from the source")
+    end
+  end
+
+  defp reversal_modules(range, recovering) do
+    (range ++ down_rows(recovering))
+    |> Enum.map(&elem(&1, 0))
+    |> Enum.uniq()
+    |> Enum.sort_by(& &1.version(), :desc)
+  end
+
+  defp range_after_recovery(range, recovering, fence) do
+    down_versions = MapSet.new(down_rows(recovering), fn {_mod, row} -> row.version end)
+    up_versions = MapSet.new(up_versions(recovering))
+
+    for {mod, row} <- range, not MapSet.member?(down_versions, row.version) do
+      if MapSet.member?(up_versions, row.version),
+        do: {mod, Ledger.with_fence(row, "done", fence)},
+        else: {mod, row}
+    end
+  end
+
+  defp floor_for_target(rows, {:to, version}) do
+    if version < floor(rows), do: below_floor(), else: :ok
+  end
+
+  defp floor_for_target(_rows, {:steps, _n}), do: :ok
+
+  defp floor_for_range(rows, range) do
+    floor = floor(rows)
+    if Enum.any?(range, fn {_mod, row} -> row.version <= floor end), do: below_floor(), else: :ok
+  end
+
+  defp floor(rows) do
+    case Enum.find(rows, &(&1.version == 0)) do
+      nil -> 0
+      row -> row.floor
+    end
+  end
+
+  defp remove_resolved(context, rows, row) do
+    if row.version <= floor(rows), do: below_floor(), else: remove(context, row)
+  end
+
+  defp done_rows(rows), do: Enum.filter(rows, &(&1.version > 0 and not Ledger.started?(&1)))
+
+  defp refuse_interrupted(rows) do
+    if Enum.any?(rows, &Ledger.started?/1), do: interrupted_error(), else: :ok
+  end
+
+  defp recoverable(modules, rows) do
+    markers = Enum.filter(rows, &Ledger.started?/1)
+    by_version = Map.new(modules, &{&1.version(), &1})
+    recovering = Enum.map(markers, &{Map.get(by_version, &1.version), &1})
+
+    if Enum.all?(recovering, fn {mod, _row} -> schema_only?(mod) end) do
+      {:ok, recovering}
+    else
+      interrupted_error()
+    end
+  end
+
+  defp schema_only?(mod),
+    do: function_exported?(mod, :schema_only?, 0) and mod.schema_only?() == true
+
+  defp down_rows(recovering),
+    do: Enum.filter(recovering, fn {_mod, row} -> row.status == "down_started" end)
+
+  defp up_versions(recovering) do
+    for {_mod, %{status: "up_started", version: version}} <- recovering, do: version
+  end
+
+  defp preflight(context, modules) do
+    each(modules, fn mod ->
+      if function_exported?(mod, :preflight_down, 1),
+        do: callback_result(mod.preflight_down(context.conn)),
+        else: :ok
+    end)
+  end
+
+  defp recover(context, recovering) do
+    {down, up} = Enum.split_with(recovering, fn {_mod, row} -> row.status == "down_started" end)
+
+    each(Enum.reverse(down, up), fn {mod, row} ->
+      direction = if row.status == "up_started", do: :up, else: :down
+
+      with :ok <- claim(context, row, row.status) do
+        complete(context, mod, row, row.status, direction)
+      end
+    end)
+  end
+
+  defp run_up(_context, [], count), do: {:ok, count}
+
+  defp run_up(context, [mod | rest], count) do
+    row = Ledger.version_row(mod.version(), "up_started")
+
+    with :ok <- insert(context, row),
+         :ok <- complete(context, mod, row, "up_started", :up) do
+      run_up(context, rest, count + 1)
+    end
+  end
+
+  defp run_down(_context, [], count), do: {:ok, count}
+
+  defp run_down(context, [{mod, row} | rest], count) do
+    with :ok <- claim(context, row, "down_started"),
+         :ok <- complete(context, mod, row, "down_started", :down) do
+      run_down(context, rest, count + 1)
+    end
+  end
+
+  defp complete(context, mod, row, status, direction) do
+    with :ok <- callback_result(apply(mod, direction, [context.conn])) do
+      claimed = Ledger.with_fence(row, status, context.fence)
+      if direction == :up, do: claim(context, claimed, "done"), else: remove(context, claimed)
+    end
+  end
+
+  defp insert(context, row) do
+    Lease.fenced(context.lease, fn tx ->
+      Ledger.insert(tx, context.namespace, row, context.fence)
+    end)
+  end
+
+  defp claim(context, row, status) do
+    Lease.fenced(context.lease, fn tx ->
+      Ledger.claim(tx, context.namespace, row, status, context.fence)
+    end)
+  end
+
+  defp remove(context, row) do
+    Lease.fenced(context.lease, fn tx ->
+      Ledger.remove(tx, context.namespace, row)
+    end)
+  end
+
+  defp each(items, callback) do
+    Enum.reduce_while(items, :ok, fn item, :ok ->
+      case callback.(item) do
+        :ok -> {:cont, :ok}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp with_history(conn, source, opts, fun) do
+    validate_conn!(conn)
+    with {:ok, ordered} <- MigrationSource.ordered(source_modules!(source)) do
+      with_state(conn, opts, fn context, rows -> fun.(context, ordered, rows) end)
+    end
+  end
+
+  defp source_modules!(registry) when is_atom(registry), do: source_modules!(registry.migrations())
+  defp source_modules!(modules) when is_list(modules), do: modules
+  defp source_modules!(_), do: raise(ArgumentError, "expected a migration registry or module list")
+
+  defp with_state(conn, opts, fun) do
+    validate_conn!(conn)
+    Opts.validate_keys!(opts, @common_opts)
+    namespace = Keyword.get(opts, :namespace, Ledger.default_namespace())
+    lease_ms = Keyword.get(opts, :lease_ms, @lease_ms)
+    validate_options!(namespace, lease_ms)
+
+    case Lease.start(conn, lease_ms) do
+      {:ok, lease} -> run_locked(conn, lease, namespace, fun)
+      {:error, {:shutdown, error}} -> {:error, error}
+      {:error, _} -> invalid_state("could not start the migration lease")
+    end
+  end
+
+  defp run_locked(conn, lease, namespace, fun) do
+    guarded = %{conn | migration_lease: lease}
+
+    with {:ok, fence} <- Lease.fence(lease),
+         :ok <- Ledger.prepare(guarded, lease),
+         {:ok, rows} <- Ledger.read(guarded, namespace) do
+      fun.(%{conn: guarded, lease: lease, namespace: namespace, fence: fence}, rows)
+    end
+  rescue
+    error in Error ->
+      if error.reason == :migration_lease_lost,
+        do: {:error, error},
+        else: reraise(error, __STACKTRACE__)
+  after
+    Lease.release(lease)
+  end
+
+  defp validate_conn!(%Conn{transport: Arcadic.Transport.Bolt}) do
+    raise ArgumentError, "migrator requires a SQL-capable connection"
+  end
+
+  defp validate_conn!(%Conn{session_id: nil, migration_lease: nil}), do: :ok
+
+  defp validate_conn!(%Conn{}),
+    do: raise(ArgumentError, "migrator requires a session-free connection outside a migration")
+
+  defp validate_conn!(_),
     do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
 
-  def rollback(%Conn{session_id: sid} = conn, registry, n)
-      when is_atom(registry) and is_integer(n) and n > 0 do
-    reject_session!(sid)
+  defp validate_options!(namespace, lease_ms) do
+    unless is_binary(namespace) and namespace != "" and String.valid?(namespace) do
+      raise ArgumentError, "migration namespace must be a nonempty UTF-8 string"
+    end
 
-    with :ok <- ensure_type(conn),
-         {:ok, state} <- read_state(conn),
-         :ok <- refuse_if_interrupted(state) do
-      to_roll =
-        registry.migrations()
-        |> Enum.filter(fn mod -> mod.version() in state.applied end)
-        |> Enum.sort_by(& &1.version(), :desc)
-        |> Enum.take(n)
-
-      run_down(conn, to_roll, 0)
+    unless is_integer(lease_ms) and lease_ms in 1..4_294_967_295 do
+      raise ArgumentError, "migration lease duration must be a positive millisecond count"
     end
   end
 
-  def reset(conn, _) when not is_struct(conn, Conn),
-    do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
+  defp rollback_target!([]), do: {:steps, 1}
+  defp rollback_target!(to: version) when is_integer(version) and version >= 0, do: {:to, version}
+  defp rollback_target!(steps: steps) when is_integer(steps) and steps > 0, do: {:steps, steps}
+  defp rollback_target!(_), do: raise(ArgumentError, "use a nonnegative :to or a positive :steps")
 
-  @doc "Roll back every applied migration, then migrate all. Returns `{:ok, migrated_count}`."
-  @spec reset(Conn.t(), module()) :: {:ok, non_neg_integer()} | {:error, Exception.t() | term()}
-  def reset(%Conn{session_id: sid} = conn, registry) when is_atom(registry) do
-    reject_session!(sid)
+  defp callback_result(:ok), do: :ok
+  defp callback_result({:error, _} = error), do: error
+  defp callback_result(_),
+    do: invalid_state("migration callback must return :ok or {:error, reason}")
 
-    with :ok <- ensure_type(conn),
-         {:ok, state} <- read_state(conn),
-         :ok <- refuse_if_interrupted(state),
-         {:ok, _} <- rollback(conn, registry, max(length(state.applied), 1)) do
-      migrate(conn, registry)
-    end
+  defp invalid_state(message), do: {:error, %Error{reason: :invalid_state, message: message}}
+
+  defp interrupted_error do
+    {:error,
+     %Error{
+       reason: :interrupted_migration,
+       message: "inspect the interrupted migration and record its outcome with Migrator.resolve/3"
+     }}
   end
 
-  defp run_up(_conn, [], count), do: {:ok, count}
-
-  defp run_up(conn, [mod | rest], count) do
-    with :ok <- mark_started(conn, mod.version(), "up_started"),
-         :ok <- mod.up(conn),
-         :ok <- finalize(conn, mod.version()) do
-      run_up(conn, rest, count + 1)
-    end
+  defp below_floor do
+    {:error, %Error{reason: :rollback_floor, message: "rollback would cross the baseline floor"}}
   end
-
-  defp run_down(_conn, [], count), do: {:ok, count}
-
-  defp run_down(conn, [mod | rest], count) do
-    # The down marker transition must be VERIFIED (a positive integer row count) before any
-    # destructive work — a zero-row or malformed response means the marker never landed, and
-    # running `down` anyway would lose the crash-recovery guarantee.
-    with {:ok, _} = ok <- mark_down_started(conn, mod.version()),
-         :ok <- verified_transition(ok),
-         :ok <- mod.down(conn),
-         :ok <- delete_version(conn, mod.version()) do
-      run_down(conn, rest, count + 1)
-    end
-  end
-
-  # The marker INSERT is durably committed BEFORE mod.up runs: whatever happens next
-  # (error return, raise, process death, lost connection), the attempt is recorded and
-  # the next run refuses. There is deliberately NO cleanup on the error paths — an
-  # error return proves nothing about what the server already committed.
-  defp mark_started(conn, version, status) do
-    tracked(
-      conn,
-      "INSERT INTO #{@type_name} SET version = :v, status = :s, applied_at = sysdate()",
-      %{
-        "v" => version,
-        "s" => status
-      }
-    )
-  end
-
-  # The down marker TRANSITIONS the existing done row (never INSERTs a second one — a
-  # failed down must leave exactly ONE row for the version, resolvable either way).
-  defp mark_down_started(conn, version) do
-    tracked_count(conn, "UPDATE #{@type_name} SET status = :s WHERE version = :v", %{
-      "v" => version,
-      "s" => "down_started"
-    })
-  end
-
-  defp finalize(conn, version) do
-    tracked(conn, "UPDATE #{@type_name} SET status = :s WHERE version = :v", %{
-      "v" => version,
-      "s" => "done"
-    })
-  end
-
-  defp delete_version(conn, version) do
-    tracked(conn, "DELETE FROM #{@type_name} WHERE version = :v", %{"v" => version})
-  end
-
-  defp ensure_type(conn) do
-    tracked(conn, "CREATE DOCUMENT TYPE #{@type_name} IF NOT EXISTS")
-  end
-
-  # One shared reader for every entry point: applied = `status = "done"` OR no status
-  # property (legacy pre-marker rows, interpreted at read time — never a backfill
-  # write); interrupted = a started marker. Explicit interrupted states never receive
-  # the legacy default.
-  defp read_state(conn) do
-    case Arcadic.command(conn, "SELECT version, status FROM #{@type_name} ORDER BY version", %{},
-           language: "sql"
-         ) do
-      {:ok, rows} ->
-        applied = for row <- rows, row["status"] in ["done", nil], do: row["version"]
-        interrupted = for row <- rows, row["status"] in @started_statuses, do: row["version"]
-        {:ok, %{applied: applied, interrupted: interrupted}}
-
-      {:error, error} ->
-        {:error, error}
-    end
-  end
-
-  defp refuse_if_interrupted(%{interrupted: []}), do: :ok
-
-  defp refuse_if_interrupted(%{interrupted: [_ | _]}),
-    do: {:error, interrupted_error()}
-
-  defp require_interrupted(%{interrupted: versions}, version),
-    do: if(version in versions, do: :ok, else: {:error, not_interrupted_error()})
-
-  defp not_interrupted_error,
-    do: %Arcadic.Error{reason: :invalid_state, message: "no interrupted marker for that version"}
-
-  defp interrupted_error,
-    do: %Arcadic.Error{
-      reason: :interrupted_migration,
-      message:
-        "an interrupted migration is recorded — inspect schema and data, then Migrator.resolve/3 before migrating (Migrator.interrupted/1 lists them)"
-    }
-
-  # A transition that touched zero rows is a FAILURE, not a silent success — resolve
-  # must not claim an outcome it did not record.
-  defp verified_transition({:ok, n}) when is_integer(n) and n > 0, do: :ok
-
-  defp verified_transition({:ok, _}),
-    do: {:error, %Arcadic.Error{reason: :invalid_state, message: "transition matched no rows"}}
-
-  defp verified_transition({:error, _} = err), do: err
-
-  # @type_name is a fixed literal, never user input — safe to interpolate.
-  defp tracked(conn, sql, params \\ %{}) do
-    case Arcadic.command(conn, sql, params, language: "sql") do
-      {:ok, _} -> :ok
-      {:error, error} -> {:error, error}
-    end
-  end
-
-  # Like tracked/3 but returns the affected-row count (an UPDATE/DELETE result row's
-  # "count"), so a transition can be VERIFIED rather than assumed.
-  defp tracked_count(conn, sql, params) do
-    case Arcadic.command(conn, sql, params, language: "sql") do
-      {:ok, [row | _]} when is_map(row) -> {:ok, row["count"] || 0}
-      {:ok, _} -> {:ok, 0}
-      {:error, error} -> {:error, error}
-    end
-  end
-
-  defp reject_session!(nil), do: :ok
-
-  defp reject_session!(_sid),
-    do: raise(ArgumentError, "migrator requires a session-free conn (autocommit marker writes)")
 end

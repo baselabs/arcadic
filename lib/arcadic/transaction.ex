@@ -12,6 +12,7 @@ defmodule Arcadic.Transaction do
   """
 
   alias Arcadic.{Conn, Error, Opts, Telemetry, TransportError}
+  alias Arcadic.Migrator.Lease
 
   require Logger
 
@@ -159,11 +160,12 @@ defmodule Arcadic.Transaction do
     do: raise(ArgumentError, "unknown isolation; allowed: [:read_committed, :repeatable_read]")
 
   defp run(conn, fun, opts) do
-    with {:ok, tx} <- begin_pinned(conn, [conn.base_url | conn.hosts], opts) do
+    with :ok <- Lease.check(conn),
+         {:ok, tx} <- begin_pinned(conn, [conn.base_url | conn.hosts], opts) do
       try do
         result = fun.(tx)
 
-        case conn.transport.commit(tx) do
+        case commit(tx) do
           # A commit-phase failure leaves the session open server-side until reaping — roll it
           # back best-effort (safe_rollback never masks the original error) so the session
           # unwinds exactly like every other failure path in this function.
@@ -245,7 +247,8 @@ defmodule Arcadic.Transaction do
   end
 
   def begin(%Conn{} = conn, opts) do
-    with {:ok, session_id} <- conn.transport.begin(conn, opts),
+    with :ok <- Lease.check(conn),
+         {:ok, session_id} <- conn.transport.begin(conn, opts),
          do: {:ok, %{conn | session_id: session_id}}
   end
 
@@ -257,7 +260,9 @@ defmodule Arcadic.Transaction do
   def commit(%Conn{session_id: nil}),
     do: {:error, %Error{reason: :transaction_error, message: "no active session"}}
 
-  def commit(%Conn{} = conn), do: conn.transport.commit(conn)
+  def commit(%Conn{} = conn) do
+    with :ok <- Lease.check(conn), do: conn.transport.commit(conn)
+  end
 
   def rollback(conn) when not is_struct(conn, Conn),
     do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")

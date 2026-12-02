@@ -10,12 +10,13 @@ defmodule Arcadic.Migration do
 
   Only `:ok` finalizes a migration (`Arcadic.Migrator` marks it done); an
   `{:error, reason}` return (or a raise) leaves the attempt's marker in place and the
-  next migrator run refuses until you reconcile — see `Arcadic.Migrator`'s
-  "Crash recovery" docs.
+  next run follows the recovery contract in `Arcadic.Migrator`. Use the supplied
+  connection for synchronous database statements so Arcadic can verify the lease
+  before dispatch.
 
-  Migrations SHOULD be idempotent (`IF NOT EXISTS` / `IF EXISTS`) — replay can still
-  happen outside the marker window (a manually deleted tracking row, a version number
-  reused) — but the marker, not author discipline, is the crash-safety mechanism.
+  Implement `c:schema_only?/0` only if both directions consist of schema operations
+  that can safely replay after a partial attempt. Implement `c:preflight_down/1`
+  to verify that a reversal is safe. Preflight callbacks only read and validate.
 
       defmodule MyApp.Migrations.V1 do
         @behaviour Arcadic.Migration
@@ -40,4 +41,10 @@ defmodule Arcadic.Migration do
   @callback up(Arcadic.Conn.t()) :: :ok | {:error, term()}
   @doc "Reverse the migration. Only `:ok` finalizes; `{:error, reason}` leaves the attempt marker."
   @callback down(Arcadic.Conn.t()) :: :ok | {:error, term()}
+  @doc "Whether either direction can safely replay after partially applied schema changes."
+  @callback schema_only?() :: boolean()
+  @doc "Check whether the migration can be reversed, without changing schema or data."
+  @callback preflight_down(Arcadic.Conn.t()) :: :ok | {:error, term()}
+
+  @optional_callbacks schema_only?: 0, preflight_down: 1
 end

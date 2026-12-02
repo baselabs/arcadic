@@ -754,7 +754,7 @@ defmodule Arcadic.VectorTest do
     test "bare DDL when no opts" do
       stub_sparse_ddl()
       assert :ok = Vector.create_sparse_index(conn(), "Doc", "tokens", "weights")
-      assert_received {:cmd, "CREATE INDEX ON Doc (tokens, weights) LSM_SPARSE_VECTOR"}
+      assert_received {:cmd, "CREATE INDEX IF NOT EXISTS ON Doc (tokens, weights) LSM_SPARSE_VECTOR"}
     end
 
     test "emits dimensions + modifier METADATA (value/key allowlisted)" do
@@ -767,7 +767,7 @@ defmodule Arcadic.VectorTest do
                )
 
       assert_received {:cmd,
-                       "CREATE INDEX ON Doc (tokens, weights) LSM_SPARSE_VECTOR " <>
+                       "CREATE INDEX IF NOT EXISTS ON Doc (tokens, weights) LSM_SPARSE_VECTOR " <>
                          "METADATA {dimensions:30000, modifier:'IDF'}"}
     end
 

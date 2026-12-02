@@ -6,9 +6,15 @@ SPDX-License-Identifier: MIT
 
 # Run and recover migrations
 
-Use `Arcadic.Migrator` to apply ordered schema changes and recover a migration
-whose execution stopped before its outcome was recorded. Run one migrator per
-database at deploy time, using a connection outside an existing transaction.
+Use `Arcadic.Migrator` to apply versioned changes, reverse a range, or adopt
+a verified schema. Connect to the target database over HTTP or gRPC outside
+an existing transaction.
+
+## Apply a history
+
+Define a migration for each version. Use the supplied connection for synchronous
+queries and commands with eager results. Declare a migration schema-only if both
+directions can safely replay after any partial attempt.
 
 ```elixir
 defmodule MyApp.Migrations.V1 do
@@ -16,6 +22,9 @@ defmodule MyApp.Migrations.V1 do
 
   @impl true
   def version, do: 1
+
+  @impl true
+  def schema_only?, do: true
 
   @impl true
   def up(conn) do
@@ -30,28 +39,46 @@ defmodule MyApp.Migrations.V1 do
   end
 end
 
-defmodule MyApp.Migrations do
-  use Arcadic.MigrationRegistry
-  migrations [MyApp.Migrations.V1]
-end
-
-{:ok, _count} = Arcadic.Migrator.migrate(conn, MyApp.Migrations)
+{:ok, 1} = Arcadic.Migrator.migrate(conn, [MyApp.Migrations.V1])
 ```
 
-ArcadeDB session rollback discards transactional writes and preserves DDL.
-The migrator records `up_started` or `down_started` before each attempt in
-`_arcadic_migrations`. Only `:ok` from the migration finalizes the attempt.
-An error or process exit leaves the marker for recovery.
-
-If an operation returns `:interrupted_migration`, list the marked versions and
-inspect the actual schema and data. Record `:applied` if the migration is in
-effect or `:not_applied` if it is absent. Reconcile a partial state before
-recording either outcome.
+A registry module also works. In a release, ship trusted `.exs` files in
+`priv` and load them with `Arcadic.MigrationSource.load/1`.
 
 ```elixir
-{:ok, versions} = Arcadic.Migrator.interrupted(conn)
-:ok = Arcadic.Migrator.resolve(conn, version, :applied)
+dir = Path.join(to_string(:code.priv_dir(:my_app)), "migrations")
+{:ok, modules} = Arcadic.MigrationSource.load(dir)
+{:ok, _} = Arcadic.Migrator.migrate(conn, modules, namespace: "accounts")
 ```
 
-Use `Arcadic.Migrator.status/2` to inspect recorded state and see the module
-reference for rollback and reset.
+Use the same namespace for subsequent operations on that history. The
+database-wide lease serializes operations across namespaces. See
+`Arcadic.Migrator` for lease, ledger upgrade, and status behavior.
+
+## Roll back or adopt a schema
+
+Use `rollback/3` with `to: version` to reverse newer migrations. Use `to: 0`
+to reverse the whole unbaselined history. Implement
+`c:Arcadic.Migration.preflight_down/1` for any reversal that depends on
+existing data or schema. All selected preflights run before any reversal.
+For schema-only migrations, account for schema objects the interrupted
+attempt may already have removed.
+
+To adopt an existing schema, call `Arcadic.Migrator.baseline/4` with the
+version that matches it. Run your live schema check in the `:verify` callback
+so the check and recording use the same lease. Verify any data effects
+separately and pass their versions in `:assert_applied`. The resulting
+floor prevents reversing the adopted history.
+
+## Recover an interrupted attempt
+
+ArcadeDB preserves some effects, including DDL, across a failed or rolled-back
+session. For a schema-only version the migrator replays the marked direction.
+For other versions, use `Arcadic.Migrator.interrupted/1` to find the marker.
+Inspect the actual schema and data and reconcile any partial effects. Record
+`:applied` if the migration's effects are present, or `:not_applied` if absent.
+
+```elixir
+{:ok, [version]} = Arcadic.Migrator.interrupted(conn)
+:ok = Arcadic.Migrator.resolve(conn, version, :applied)
+```

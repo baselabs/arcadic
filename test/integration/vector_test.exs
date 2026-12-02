@@ -82,8 +82,9 @@ defmodule Arcadic.Integration.VectorTest do
     Arcadic.command!(conn, "CREATE PROPERTY #{t}.tokens ARRAY_OF_INTEGERS", %{}, language: "sql")
     Arcadic.command!(conn, "CREATE PROPERTY #{t}.weights ARRAY_OF_FLOATS", %{}, language: "sql")
     Arcadic.command!(conn, "CREATE PROPERTY #{t}.title STRING", %{}, language: "sql")
-    # index BEFORE load
-    :ok = Vector.create_sparse_index(conn, t, "tokens", "weights")
+    # Both calls succeed before loading data.
+    assert :ok = Vector.create_sparse_index(conn, t, "tokens", "weights")
+    assert :ok = Vector.create_sparse_index(conn, t, "tokens", "weights")
 
     for {title, tk, w} <- [{"a", "[1,2,3]", "[0.9,0.5,0.2]"}, {"b", "[1,2,4]", "[0.4,0.5,0.6]"}] do
       Arcadic.command!(

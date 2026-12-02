@@ -129,7 +129,12 @@ defmodule Arcadic.MixProject do
           Arcadic.Ingest,
           Arcadic.Record
         ],
-        Migrations: [Arcadic.Migration, Arcadic.MigrationRegistry, Arcadic.Migrator],
+        Migrations: [
+          Arcadic.Migration,
+          Arcadic.MigrationRegistry,
+          Arcadic.MigrationSource,
+          Arcadic.Migrator
+        ],
         "Admin & operations": [Arcadic.Server, Arcadic.Security, Arcadic.Backup],
         "Events & programmability": [
           Arcadic.Changes,

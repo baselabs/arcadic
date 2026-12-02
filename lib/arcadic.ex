@@ -13,6 +13,7 @@ defmodule Arcadic do
   """
 
   alias Arcadic.{Conn, Opts, Result, Telemetry}
+  alias Arcadic.Migrator.Lease
 
   @language_allowlist ~w(cypher sql sqlscript gremlin graphql mongo)
   @command_opts ~w(language limit serializer timeout request_timeout retries auto_commit)a
@@ -102,9 +103,13 @@ defmodule Arcadic do
   @doc """
   Submits an asynchronous HTTP write. Returns `:ok` when the server
   accepts it with HTTP 202. Use `command/4` when you need the write result.
-  Accepts the same options as `command/4`.
+  Accepts the same options as `command/4`. On a migration connection, use
+  `command/4` to wait for the result.
   """
   @spec command_async(Conn.t(), String.t(), map(), keyword()) :: :ok | {:error, Exception.t()}
+  def command_async(%Conn{migration_lease: lease}, _statement, _params, _opts) when is_pid(lease),
+    do: migration_request_not_supported()
+
   def command_async(%Conn{} = conn, statement, params, opts) do
     opts = validate_opts!(opts, @command_opts)
     validate_statement!(statement)
@@ -312,6 +317,8 @@ defmodule Arcadic do
   **gRPC** opens a server cursor on the first pull. It passes the transaction
   ID when given a session-scoped connection. Finish consuming that stream
   before the transaction ends. A halt cancels the cursor on a pooled channel.
+
+  On a migration connection, use an eager query.
   """
   @spec query_stream(Conn.t(), String.t(), map(), keyword()) ::
           {:ok, Enumerable.t()} | {:error, Arcadic.Error.t()}
@@ -319,6 +326,9 @@ defmodule Arcadic do
 
   def query_stream(conn, _, _, _) when not is_struct(conn, Conn),
     do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
+
+  def query_stream(%Conn{migration_lease: lease}, _statement, _params, _opts) when is_pid(lease),
+    do: migration_request_not_supported()
 
   def query_stream(%Conn{} = conn, statement, params, opts) do
     opts = validate_opts!(opts, @query_stream_opts)
@@ -354,7 +364,10 @@ defmodule Arcadic do
     op = if(mode == :read, do: :query, else: :command)
 
     Telemetry.span(op, start_meta(mode, language, conn), fn ->
-      case conn.transport.execute(conn, mode, request, opts) do
+      result =
+        with :ok <- Lease.check(conn), do: conn.transport.execute(conn, mode, request, opts)
+
+      case result do
         {:ok, result} = ok ->
           {ok, %{http_status: 200, reason: :ok, row_count: result_count(result)}}
 
@@ -395,7 +408,11 @@ defmodule Arcadic do
     op = if(mode == :read, do: :query, else: :command)
 
     Telemetry.span(op, start_meta(mode, language, conn), fn ->
-      case conn.transport.execute_with_index(conn, mode, request, opts) do
+      result =
+        with :ok <- Lease.check(conn),
+             do: conn.transport.execute_with_index(conn, mode, request, opts)
+
+      case result do
         {:ok, result, index} ->
           conn2 = %{conn | read_after: advance_bookmark(conn.read_after, index)}
 
@@ -452,7 +469,9 @@ defmodule Arcadic do
     request = %{statement: statement, params: params, language: language}
 
     Telemetry.span(:explain, explain_meta(mode, language, conn), fn ->
-      case conn.transport.explain(conn, request, opts) do
+      result = with :ok <- Lease.check(conn), do: conn.transport.explain(conn, request, opts)
+
+      case result do
         {:ok, plan} = ok -> {ok, %{http_status: 200, reason: :ok, row_count: length(plan.rows)}}
         {:error, err} = error -> {error, %{reason: reason_of(err)}}
       end
@@ -479,6 +498,14 @@ defmodule Arcadic do
       {:error,
        %Arcadic.Error{reason: :not_supported, message: "transport does not support async writes"}}
     end
+  end
+
+  defp migration_request_not_supported do
+    {:error,
+     %Arcadic.Error{
+       reason: :not_supported,
+       message: "a migration connection requires synchronous statements with eager results"
+     }}
   end
 
   defp async_reason(:ok), do: :ok

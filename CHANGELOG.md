@@ -13,6 +13,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Migration history namespaces, database-wide lease fencing, and verified
+  ledger transitions. Existing ledger rows move into the default namespace.
+- Schema-only migration recovery, target-version rollback with range
+  preflight, verified baseline recording, and runtime migration file loading.
+
+### Fixed
+
+- Guard sparse vector index creation with `IF NOT EXISTS`.
+
 ## [2.2.0] - 2026-12-02
 
 ### Fixed

@@ -99,7 +99,8 @@ defmodule Arcadic.Vector do
   end
 
   @doc """
-  Creates an `LSM_SPARSE_VECTOR` index over a `(tokens, weights)` property pair. `opts`:
+  Creates an `LSM_SPARSE_VECTOR` index over a `(tokens, weights)` property pair
+  with `IF NOT EXISTS`. `opts`:
   `dimensions` (pos_integer, optional) and `modifier` (`:none` default | `:idf`). Both are
   omitted from the DDL when not given (server defaults apply).
 
@@ -121,7 +122,7 @@ defmodule Arcadic.Vector do
 
       case Arcadic.command(
              conn,
-             "CREATE INDEX ON #{type} (#{tokens_property}, #{weights_property}) LSM_SPARSE_VECTOR#{metadata}",
+             "CREATE INDEX IF NOT EXISTS ON #{type} (#{tokens_property}, #{weights_property}) LSM_SPARSE_VECTOR#{metadata}",
              %{},
              language: "sql"
            ) do
