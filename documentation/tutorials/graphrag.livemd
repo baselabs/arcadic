@@ -43,7 +43,7 @@ the `docker run` above.
 
 ```elixir
 Mix.install([
-  {:arcadic, "~> 3.1"},
+  {:arcadic, "~> 4.0"},
   {:kino, "~> 0.14"}
 ])
 ```
