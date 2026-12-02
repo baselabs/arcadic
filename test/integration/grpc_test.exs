@@ -229,10 +229,11 @@ if Code.ensure_loaded?(Protobuf) do
       for {language, statement} <- statements do
         http_rows = Arcadic.query!(h, statement, %{}, language: language)
         assert [_ | _] = http_rows
-        assert Arcadic.query!(c, statement, %{}, language: language) == http_rows, statement
+        grpc_rows = Arcadic.query!(c, statement, %{}, language: language)
+        assert {statement, grpc_rows} == {statement, http_rows}
 
         assert {:ok, stream} = Arcadic.query_stream(c, statement, %{}, language: language)
-        assert Enum.to_list(stream) == http_rows, statement
+        assert {statement, Enum.to_list(stream)} == {statement, http_rows}
       end
 
       assert [%{"name" => "Ada", "age" => 36, "@type" => "RowPerson"}] =
