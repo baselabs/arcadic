@@ -176,7 +176,10 @@ defmodule Arcadic.Transport.HTTP.NDJSON do
        when is_integer(limit) and is_boolean(truncated) and map_size(stats) == 3 and
               expected in [nil, limit] do
     if consistent_stats?(limit, returned, truncated) do
-      next(%{state | terminal: {:done, %{limit: limit, returned: returned, truncated: truncated}}})
+      next(%{
+        state
+        | terminal: {:done, %{limit: limit, returned: returned, truncated: truncated}}
+      })
     else
       next(fail(state, :unexpected_response))
     end
