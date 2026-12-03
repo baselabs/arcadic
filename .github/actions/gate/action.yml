@@ -54,15 +54,24 @@ runs:
 
     - name: Check the lock against mix.exs
       shell: bash
+      env:
+        # Mix commands run serially. Remove when Elixir ships the build-lock port reuse fix.
+        MIX_OS_CONCURRENCY_LOCK: "0"
       run: mix deps.get --check-locked
 
     # Formatter output is Elixir-version-dependent; the default toolchain's is canonical.
     - name: Check formatting
       shell: bash
+      env:
+        # Mix commands run serially. Remove when Elixir ships the build-lock port reuse fix.
+        MIX_OS_CONCURRENCY_LOCK: "0"
       run: mix format --check-formatted
 
     - name: Credo
       shell: bash
+      env:
+        # Mix commands run serially. Remove when Elixir ships the build-lock port reuse fix.
+        MIX_OS_CONCURRENCY_LOCK: "0"
       run: mix credo --strict
 
     # The `audit` alias: unused lock entries, retired Hex packages and known advisories.
@@ -71,4 +80,6 @@ runs:
       shell: bash
       env:
         MIX_ENV: dev
+        # Mix commands run serially. Remove when Elixir ships the build-lock port reuse fix.
+        MIX_OS_CONCURRENCY_LOCK: "0"
       run: mix audit

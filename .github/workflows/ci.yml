@@ -27,10 +27,6 @@ defaults:
   run:
     shell: bash
 
-env:
-  # Mix commands run serially. Remove when Elixir ships the build-lock port reuse fix.
-  MIX_OS_CONCURRENCY_LOCK: "0"
-
 jobs:
   # .tool-versions is the only home for runtime versions: its first version of each tool is
   # the default every job below runs on, and every other listed Elixir build, paired with
@@ -81,6 +77,9 @@ jobs:
     # 2x (slowest green 90 s of 20, run 46799934702, + 102 s cold dependency build and 133 s
     # cold PLT build, warmer run 44703750604) = 650 s
     timeout-minutes: 11
+    env:
+      # Mix commands run serially. Remove when Elixir ships the build-lock port reuse fix.
+      MIX_OS_CONCURRENCY_LOCK: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -130,6 +129,8 @@ jobs:
     # checks, Credo and the dependency audit included, run once in the gate job.
     env:
       MIX_ENV: test
+      # Mix commands run serially. Remove when Elixir ships the build-lock port reuse fix.
+      MIX_OS_CONCURRENCY_LOCK: "0"
     strategy:
       fail-fast: false
       matrix:
@@ -180,6 +181,8 @@ jobs:
     timeout-minutes: 5
     env:
       MIX_ENV: test
+      # Mix commands run serially. Remove when Elixir ships the build-lock port reuse fix.
+      MIX_OS_CONCURRENCY_LOCK: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -226,6 +229,8 @@ jobs:
     timeout-minutes: 7
     env:
       MIX_ENV: dev
+      # Mix commands run serially. Remove when Elixir ships the build-lock port reuse fix.
+      MIX_OS_CONCURRENCY_LOCK: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -276,6 +281,8 @@ jobs:
     timeout-minutes: 7
     env:
       MIX_ENV: dev
+      # Mix commands run serially. Remove when Elixir ships the build-lock port reuse fix.
+      MIX_OS_CONCURRENCY_LOCK: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
