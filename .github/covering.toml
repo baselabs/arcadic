@@ -6,14 +6,14 @@
 # .github/actions/gate. Each `gate` entry equals one of that job's `run` steps; quick.yml runs
 # the same action first, so a branch's covering run and qualification check the same things.
 
-setup = ["actions/checkout", "erlef/setup-beam", "actions/cache/restore"]
+setup = ["actions/checkout", "actions/cache/restore"]
 
 gate = [
   "python3 scripts/covering_parity.py check",
-  """
+  { run = """
 elixir scripts/check_install_snippets_test.exs
 elixir scripts/check_install_snippets.exs
-""",
+""", env = { MIX_OS_CONCURRENCY_LOCK = "0" } },
   { run = "mix deps.get --check-locked", env = { MIX_OS_CONCURRENCY_LOCK = "0" } },
   { run = "mix format --check-formatted", env = { MIX_OS_CONCURRENCY_LOCK = "0" } },
   { run = "mix credo --strict", env = { MIX_OS_CONCURRENCY_LOCK = "0" } },
@@ -24,6 +24,11 @@ elixir scripts/check_install_snippets.exs
 job = "gate"
 step = "Install the workflow parser on hosted runners when needed"
 reason = "Installs an Ubuntu system package on a hosted runner if its system Python lacks PyYAML."
+
+[[ci_only]]
+job = "gate"
+step = "Set up BEAM and Hex"
+reason = "Installs the exact Elixir, Erlang/OTP and Hex client on the runner; a workstation uses its own install."
 
 [[ci_only]]
 job = "gate"

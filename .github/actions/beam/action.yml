@@ -15,7 +15,11 @@ runs:
   using: composite
   steps:
     # setup-beam strips the suffix for strict lookup, then selects that OTP build.
-    - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+    - name: Set up BEAM and Hex
+      uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+      env:
+        # Mix commands run serially. Remove when Elixir ships the build-lock port reuse fix.
+        MIX_OS_CONCURRENCY_LOCK: "0"
       with:
         elixir-version: ${{ inputs.elixir-version }}
         otp-version: ${{ inputs.otp-version }}
