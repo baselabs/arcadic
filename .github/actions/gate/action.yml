@@ -17,14 +17,6 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Install the workflow parser on hosted runners when needed
-      shell: bash
-      run: |
-        if ! python3 -c 'import yaml' 2>/dev/null; then
-          sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends python3-yaml
-        fi
-
     # .github/covering.toml must match this action's steps, in order.
     - name: Check covering parity
       shell: bash

@@ -22,11 +22,6 @@ elixir scripts/check_install_snippets.exs
 
 [[ci_only]]
 job = "gate"
-step = "Install the workflow parser on hosted runners when needed"
-reason = "Installs an Ubuntu system package on a hosted runner if its system Python lacks PyYAML."
-
-[[ci_only]]
-job = "gate"
 step = "Set up BEAM and Hex"
 reason = "Installs the exact Elixir, Erlang/OTP and Hex client on the runner; a workstation uses its own install."
 
