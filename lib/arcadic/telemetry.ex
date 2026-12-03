@@ -44,6 +44,11 @@ defmodule Arcadic.Telemetry do
   | `[:arcadic, :vector, :sparse_index_preexisting]` | Count of pre-existing rows reported by the server. |
   | `[:arcadic, :changes, :dropped]` | Count of dropped events and `:changes` operation metadata. |
 
+  Native HTTP query events carry `:operation` set to `:query_events`.
+  Their stop measurements include native-unit duration and the count of
+  rows delivered to the reducer. The stop reason describes completion,
+  halt, consumer failure, or the normalized stream error.
+
   See `Arcadic.Changes` for connection lifecycle events.
   """
 

@@ -90,6 +90,8 @@ defmodule Arcadic.Result do
     end
   end
 
-  defp strip_row(row) when is_map(row), do: Map.drop(row, @stripped_keys)
-  defp strip_row(row), do: row
+  @doc false
+  @spec strip_row(term()) :: term()
+  def strip_row(row) when is_map(row), do: Map.drop(row, @stripped_keys)
+  def strip_row(row), do: row
 end

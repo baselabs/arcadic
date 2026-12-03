@@ -33,6 +33,10 @@ defmodule Arcadic.Error do
   - `:grpc_rejected` — a terminal gRPC status without a classified server exception.
   - `:aborted`, `:failed_precondition`, and `:resource_exhausted` — gRPC rejection
     statuses 10, 9, and 8 without a more specific known exception.
+    HTTP query events also use the resource exhaustion reason when the server
+    rejects the row count or the client reaches its response buffer limit.
+  - `:stream_incomplete` - an HTTP query event stream ended before a complete
+    terminal response.
   - `:cursor_buffer_exceeded` — a gRPC cursor exceeded its unread response budget.
   - `:outcome_unknown` — a dispatched operation has an unconfirmed effect.
     This reason is returned in `Arcadic.TransportError`, including when ArcadeDB
@@ -225,6 +229,23 @@ defmodule Arcadic.Error do
           detail: body["detail"],
           batch_progress: batch_progress(body)
         }
+    end
+  end
+
+  @doc false
+  @spec from_stream_response(pos_integer(), map()) :: t() | TransportError.t()
+  def from_stream_response(413, %{
+        "exception" => "com.arcadedb.server.http.ResultSetTooLargeException"
+      }),
+      do: %__MODULE__{reason: :resource_exhausted, http_status: 413}
+
+  def from_stream_response(404, %{"exception" => "com.arcadedb.server.http.HttpSessionException"}),
+      do: %__MODULE__{reason: :transaction_error, http_status: 404}
+
+  def from_stream_response(status, body) do
+    case reason_for(status, Map.take(body, ["exception"])) do
+      :outcome_unknown -> %TransportError{reason: :outcome_unknown}
+      reason -> %__MODULE__{reason: reason, http_status: status}
     end
   end
 

@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Arcadic.query_events/4` streams rows and a terminal completion or error
+  from one native HTTP NDJSON read. It supports bound parameters, managed
+  transaction reads, and bounded receive buffering.
+
 ## [4.0.1] - 2026-12-02
 
 ### Fixed

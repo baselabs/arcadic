@@ -14,10 +14,12 @@ defmodule Arcadic do
 
   alias Arcadic.{Conn, Error, Opts, Result, Telemetry, Transaction}
   alias Arcadic.Migrator.Lease
+  alias Arcadic.Transport.HTTP
 
   @language_allowlist ~w(cypher sql sqlscript gremlin graphql mongo)
   @command_opts ~w(language limit serializer timeout request_timeout retries auto_commit)a
   @query_opts ~w(language limit serializer timeout request_timeout)a
+  @query_events_opts ~w(language limit timeout request_timeout max_buffer_bytes request_id)a
   @query_stream_opts ~w(chunk_size timeout request_timeout language order_key max_buffer_bytes)a
   # explain/profile take only :language + :timeout. retries is EXCLUDED — PROFILE executes, so a
   # retry double-runs the write; limit/serializer are meaningless for a plan.
@@ -345,6 +347,49 @@ defmodule Arcadic do
       {:error, %Error{reason: :not_supported, message: "transport does not support streaming"}}
     end
   end
+
+  @doc """
+  Streams one read from ArcadeDB's native HTTP NDJSON endpoint.
+
+  The enumerable opens the request on its first pull. It yields `{:row, row}`
+  for each result and finishes with one `{:done, stats}` or `{:error, error}`.
+  Success stats contain the server's `:limit`, `:returned`, and `:truncated`.
+  Early halt closes the reader. Rows already delivered remain available if a
+  later error ends the stream.
+
+  Options are `:language` (default `"cypher"`), `:limit` (the server's response
+  limit), `:timeout` (receive silence in ms, Conn setting or 15 seconds),
+  `:request_timeout` (total time in ms, Conn setting or 60 seconds),
+  `:max_buffer_bytes` (16 MiB by default), and `:request_id`. A supplied request
+  ID must be a 1 to 128 byte ASCII token. The reader checks the response echo.
+  The ID is for correlation.
+
+  Only the default HTTP adapter is supported. For transaction reads, consume
+  the enumerable in the owning `transaction/3` callback before it returns.
+  See the [streaming guide](stream-results.html).
+  """
+  @spec query_events(Conn.t(), String.t(), map(), keyword()) ::
+          {:ok, Enumerable.t()} | {:error, Exception.t()}
+  def query_events(conn, statement, params \\ %{}, opts \\ [])
+
+  def query_events(conn, _, _, _) when not is_struct(conn, Conn),
+    do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
+
+  def query_events(%Conn{migration_lease: lease}, _statement, _params, _opts)
+      when not is_nil(lease),
+      do: migration_request_not_supported()
+
+  def query_events(%Conn{transport: HTTP} = conn, statement, params, opts) do
+    opts = validate_opts!(opts, @query_events_opts)
+    validate_statement!(statement)
+    validate_params!(params)
+
+    request = %{statement: statement, params: params, language: opts[:language] || "cypher"}
+    HTTP.query_events(conn, request, opts)
+  end
+
+  def query_events(%Conn{}, _statement, _params, _opts),
+    do: {:error, %Error{reason: :not_supported, message: "query events require HTTP"}}
 
   @doc "Run a function within a session transaction. See `Arcadic.Transaction.transaction/3`."
   @spec transaction(Conn.t(), (Conn.t() -> result), keyword()) :: {:ok, result} | {:error, term()}

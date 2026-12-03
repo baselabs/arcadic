@@ -13,6 +13,7 @@ defmodule Arcadic.Transaction do
 
   alias Arcadic.{Conn, Error, Opts, Telemetry, TransportError}
   alias Arcadic.Migrator.Lease
+  alias Arcadic.Transport.HTTP
 
   require Logger
 
@@ -191,7 +192,7 @@ defmodule Arcadic.Transaction do
   defp run(conn, fun, opts) do
     with {:ok, tx} <- begin_pinned(conn, [conn.base_url | conn.hosts], opts) do
       try do
-        result = fun.(tx)
+        result = with_query_reader_scope(tx, fun)
 
         case commit(tx) do
           :ok ->
@@ -220,6 +221,68 @@ defmodule Arcadic.Transaction do
           _ = safe_rollback(tx)
           :erlang.raise(kind, value, __STACKTRACE__)
       end
+    end
+  end
+
+  # The scope is unique to this callback invocation, including managed retries.
+  # Only its owner has the local registration and can await the reader's shutdown.
+  defp with_query_reader_scope(%Conn{transport: HTTP} = tx, fun) do
+    scope = make_ref()
+    Process.put({__MODULE__, scope}, :idle)
+
+    try do
+      fun.(%{tx | transaction_scope: scope})
+    after
+      close_query_reader(scope)
+    end
+  end
+
+  defp with_query_reader_scope(tx, fun), do: fun.(tx)
+
+  @doc false
+  def query_reader_available?(conn) when not is_struct(conn, Conn),
+    do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
+
+  def query_reader_available?(%Conn{session_id: nil}), do: true
+
+  def query_reader_available?(%Conn{transaction_scope: scope}),
+    do: Process.get({__MODULE__, scope}) == :idle
+
+  @doc false
+  def register_query_reader(conn, _, _) when not is_struct(conn, Conn),
+    do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
+
+  def register_query_reader(%Conn{session_id: nil}, _reader, _close), do: :ok
+
+  def register_query_reader(%Conn{transaction_scope: scope}, reader, close),
+    do: Process.put({__MODULE__, scope}, {reader, close})
+
+  @doc false
+  def query_reader_registered?(conn, _) when not is_struct(conn, Conn),
+    do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
+
+  def query_reader_registered?(%Conn{session_id: nil}, _reader), do: true
+
+  def query_reader_registered?(%Conn{transaction_scope: scope}, reader),
+    do: match?({^reader, _}, Process.get({__MODULE__, scope}))
+
+  @doc false
+  def unregister_query_reader(conn, _) when not is_struct(conn, Conn),
+    do: raise(ArgumentError, "expected an Arcadic.Conn as the first argument")
+
+  def unregister_query_reader(%Conn{session_id: nil}, _reader), do: :ok
+
+  def unregister_query_reader(%Conn{transaction_scope: scope} = conn, reader) do
+    if query_reader_registered?(conn, reader), do: Process.put({__MODULE__, scope}, :idle)
+    :ok
+  end
+
+  defp close_query_reader(nil), do: :ok
+
+  defp close_query_reader(scope) do
+    case Process.delete({__MODULE__, scope}) do
+      {_reader, close} -> close.()
+      _ -> :ok
     end
   end
 
@@ -292,6 +355,7 @@ defmodule Arcadic.Transaction do
     do: {:error, %Error{reason: :transaction_error, message: "no active session"}}
 
   def commit(%Conn{} = conn) do
+    close_query_reader(conn.transaction_scope)
     with :ok <- Lease.check(conn), do: conn.transport.commit(conn)
   end
 
@@ -302,7 +366,10 @@ defmodule Arcadic.Transaction do
   @spec rollback(Conn.t()) :: :ok | {:error, Error.t() | TransportError.t()}
   def rollback(%Conn{session_id: nil}), do: :ok
   # Session cleanup remains available after a migration loses its lease.
-  def rollback(%Conn{} = conn), do: conn.transport.rollback(conn)
+  def rollback(%Conn{} = conn) do
+    close_query_reader(conn.transaction_scope)
+    conn.transport.rollback(conn)
+  end
 
   # Rollback during unwinding must never mask the original failure — neither an {:error, _}
   # return, nor a raise, nor an EXIT (a Bolt rollback under DBConnection can exit; an exit

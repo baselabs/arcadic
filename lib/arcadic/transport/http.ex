@@ -4,7 +4,10 @@
 
 defmodule Arcadic.Transport.HTTP do
   @moduledoc """
-  Runs Arcadic operations over ArcadeDB's HTTP API using Req and Finch.
+  Runs Arcadic operations over ArcadeDB's HTTP API.
+
+  Buffered operations use Req and Finch. Native NDJSON reads use a dedicated
+  Mint connection. See `Arcadic.query_events/4`.
 
   Reads use `POST /api/v1/query/<db>` and writes use
   `POST /api/v1/command/<db>`. Both send the statement's `language`,
@@ -550,6 +553,11 @@ defmodule Arcadic.Transport.HTTP do
 
   defp put_if(map, condition, key, value),
     do: if(condition, do: Map.put(map, key, value), else: map)
+
+  @doc false
+  @spec query_events(Conn.t(), Transport.request(), keyword()) ::
+          {:ok, Enumerable.t()} | {:error, Error.t()}
+  defdelegate query_events(conn, request, opts), to: Arcadic.Transport.HTTP.QueryEvents, as: :new
 
   # Shared POST used by execute/begin/commit/rollback/server ops.
   @doc false
