@@ -70,8 +70,10 @@ defmodule Arcadic.Integration.HTTPNDJSONTest do
     assert_stopped(:ok, 2)
   end
 
+  # ArcadeDB 26.11.1 refuses a streamed write with its generic pre-execution refusal, the
+  # same class it uses for malformed parameters, so the client reports the 400 unclassified.
   test "the read endpoint rejects a write before it takes effect", %{conn: conn} do
-    assert [{:error, %Error{reason: :not_idempotent}}] =
+    assert [{:error, %Error{reason: :server_error, http_status: 400}}] =
              conn |> stream("INSERT INTO Sample SET i = 100") |> Enum.to_list()
 
     assert [] == Arcadic.query!(conn, "SELECT i FROM Sample WHERE i = 100", %{}, language: "sql")
@@ -100,10 +102,13 @@ defmodule Arcadic.Integration.HTTPNDJSONTest do
   end
 
   test "reads its own session writes and refuses foreign and expired enumeration", %{conn: conn} do
+    # Its own type: the committed row must not reach the shared Sample reads.
+    Arcadic.command!(conn, "CREATE VERTEX TYPE SessionSample IF NOT EXISTS", %{}, language: "sql")
+
     assert {:ok, events} =
              Arcadic.transaction(conn, fn tx ->
-               Arcadic.command!(tx, "INSERT INTO Sample SET i = 101", %{}, language: "sql")
-               events = stream(tx, "SELECT i FROM Sample WHERE i = 101")
+               Arcadic.command!(tx, "INSERT INTO SessionSample SET i = 101", %{}, language: "sql")
+               events = stream(tx, "SELECT i FROM SessionSample WHERE i = 101")
 
                assert [
                         {:error, %Error{reason: :transaction_unsupported}}
