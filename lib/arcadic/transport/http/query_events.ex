@@ -183,7 +183,7 @@ defmodule Arcadic.Transport.HTTP.QueryEvents do
 
   defimpl Enumerable do
     def reduce(stream, acc, reducer),
-      do: Arcadic.Transport.HTTP.QueryEvents.reduce(stream, acc, reducer)
+      do: @for.reduce(stream, acc, reducer)
 
     def count(_stream), do: {:error, __MODULE__}
     def member?(_stream, _value), do: {:error, __MODULE__}

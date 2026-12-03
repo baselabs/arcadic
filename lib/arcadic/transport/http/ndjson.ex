@@ -174,13 +174,24 @@ defmodule Arcadic.Transport.HTTP.NDJSON do
          %{"returned" => returned, "limit" => limit, "truncated" => truncated} = stats
        )
        when is_integer(limit) and is_boolean(truncated) and map_size(stats) == 3 and
-              expected in [nil, limit] and
-              ((limit == -1 and not truncated) or
-                 (limit > 0 and returned <= limit and (not truncated or returned == limit))) do
-    next(%{state | terminal: {:done, %{limit: limit, returned: returned, truncated: truncated}}})
+              expected in [nil, limit] do
+    if consistent_stats?(limit, returned, truncated) do
+      next(%{state | terminal: {:done, %{limit: limit, returned: returned, truncated: truncated}}})
+    else
+      next(fail(state, :unexpected_response))
+    end
   end
 
   defp finish_stats(state, _stats), do: next(fail(state, :unexpected_response))
+
+  # An unlimited read never truncates. A limited read returns at most the limit
+  # and reports truncation only when it returned exactly the limit.
+  defp consistent_stats?(-1, _returned, truncated), do: not truncated
+
+  defp consistent_stats?(limit, returned, truncated) when limit > 0,
+    do: returned <= limit and (not truncated or returned == limit)
+
+  defp consistent_stats?(_limit, _returned, _truncated), do: false
 
   defp decode_object(bytes) do
     case Jason.decode(bytes, strings: :copy) do
