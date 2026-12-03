@@ -18,7 +18,7 @@ defmodule Arcadic.Transport.HTTP.NDJSONTest do
     body = "\n\r\n" <> @row <> "\r\n\n" <> @stats <> "\n"
 
     for offset <- 0..byte_size(body) do
-      <<left::binary-size(offset), right::binary>> = body
+      <<left::binary-size(^offset), right::binary>> = body
 
       assert events([left, right]) == [
                {:row, %{"text" => "é雪", "@rid" => "#1:0"}},

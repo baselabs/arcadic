@@ -99,7 +99,7 @@ defmodule Arcadic.Transport.HTTP.NDJSON do
   def next(%{mode: :ndjson, buffer: <<_byte, _rest::binary>>} = state) do
     case :binary.match(state.buffer, "\n") do
       {size, 1} ->
-        <<line::binary-size(size), "\n", rest::binary>> = state.buffer
+        <<line::binary-size(^size), "\n", rest::binary>> = state.buffer
         line = complete_line(line, state.fragments)
 
         state = %{
@@ -143,7 +143,7 @@ defmodule Arcadic.Transport.HTTP.NDJSON do
     size = byte_size(line) - 1
 
     case line do
-      <<text::binary-size(size), "\r">> -> text
+      <<text::binary-size(^size), "\r">> -> text
       _ -> line
     end
   end
