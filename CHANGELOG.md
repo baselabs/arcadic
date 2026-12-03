@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-03
+
 ### Added
 
 - `Arcadic.query_events/4` streams rows and a terminal completion or error

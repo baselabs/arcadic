@@ -5,7 +5,7 @@
 defmodule Arcadic.MixProject do
   use Mix.Project
 
-  @version "4.0.1"
+  @version "4.1.0"
   @source_url "https://github.com/baselabs/arcadic"
 
   def project do
