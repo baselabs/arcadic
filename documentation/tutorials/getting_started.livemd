@@ -47,7 +47,7 @@ launching Livebook.
 
 ```elixir
 Mix.install([
-  {:arcadic, "~> 4.0"},
+  {:arcadic, "~> 4.1"},
   {:db_connection, ">= 2.10.3 and < 3.0.0-0"},
   {:kino, "~> 0.14"}
 ])
