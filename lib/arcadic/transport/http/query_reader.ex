@@ -9,8 +9,6 @@ defmodule Arcadic.Transport.HTTP.QueryReader do
   alias Arcadic.Transport.HTTP.NDJSON
   alias Mint.HTTP
 
-  require Mint.HTTP
-
   @meta %{mode: :read, operation: :query_events}
 
   def start(config) do
@@ -194,20 +192,25 @@ defmodule Arcadic.Transport.HTTP.QueryReader do
   end
 
   defp receive_http(state) do
-    %{owner: owner, owner_monitor: monitor, socket: socket} = state
+    %{owner: owner, owner_monitor: monitor} = state
 
     receive do
       {:DOWN, ^monitor, :process, ^owner, _} ->
         finish(state, :halted)
 
-      message when HTTP.is_connection_message(socket, message) ->
-        case HTTP.stream(socket, message) do
+      # Mint classifies its own socket messages. The connection guard would read
+      # the opaque connection's fields, which Dialyzer refuses.
+      message ->
+        case HTTP.stream(state.socket, message) do
           {:ok, socket, responses} ->
             read(Enum.reduce(responses, %{state | socket: socket}, &http_event/2))
 
           {:error, socket, error, responses} ->
             state = Enum.reduce(responses, %{state | socket: socket}, &http_event/2)
             read(%{state | parser: NDJSON.end_of_body(state.parser, body_end(error))})
+
+          :unknown ->
+            receive_http(state)
         end
     after
       min(state.silence, remaining(state.deadline)) -> terminal(state, timeout())
